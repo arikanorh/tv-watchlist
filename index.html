@@ -361,8 +361,8 @@
   .alr i.bell.hit { --c: #f7a600; background: none; color: var(--c); animation: ring .9s ease-in-out 4; }
   @keyframes ring { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(16deg); } 75% { transform: rotate(-16deg); } }
   /* Notes: fired alerts, reached buy / sell points, fresh earnings — a minute on screen, or until dismissed. Phones: over the top bar (the pins); desktop: under it, top right of the chart */
-  .notes { position: fixed; z-index: 45; top: calc(var(--safe-t, 0px) + 3px); right: 8px; width: max-content; min-width: 210px; max-width: calc(100% - 16px); display: flex; flex-direction: column; align-items: stretch; gap: 6px; pointer-events: none; }
-  .note { --c: #f7a600; pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 7px 6px 7px 10px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); border-left: 4px solid var(--c);
+  .notes { position: fixed; z-index: 45; top: calc(var(--safe-t, 0px) + 1px); right: 8px; width: max-content; min-width: 210px; max-width: calc(100% - 16px); display: flex; flex-direction: column; align-items: stretch; gap: 6px; pointer-events: none; }
+  .note { --c: #f7a600; pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 2px 6px 2px 10px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); border-left: 4px solid var(--c);
     box-shadow: 0 8px 24px rgba(0, 0, 0, .45); font-size: 13px; animation: noteIn .25s ease-out; }
   .note.buy, .note.beat { --c: var(--up); } .note.sell, .note.miss { --c: var(--down); } .note.earn { --c: var(--pre); } .note.follow { --c: #b06cff; }
   .note .ni { flex-shrink: 0; width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: #fff; background: var(--c); }
@@ -372,13 +372,14 @@
   .note .nt .up { color: var(--up); } .note .nt .down { color: var(--down); }
   .note .nt small .up { color: var(--up); } .note .nt small .down { color: var(--down); }
   /* edit + dismiss: a small segmented strip on the right edge, full height of the note */
-  .note .nact { flex-shrink: 0; align-self: stretch; display: flex; margin: -7px -6px -7px 0; border-left: 1px solid var(--line); border-radius: 0 9px 9px 0; overflow: hidden; }
+  .note .nact { flex-shrink: 0; align-self: stretch; display: flex; margin: -2px -6px -2px 0; border-left: 1px solid var(--line); border-radius: 0 9px 9px 0; overflow: hidden; }
   .note .nact button { width: 28px; display: grid; place-items: center; color: var(--muted); } .note .nact [data-note-x] { width: 42px; color: var(--text); } .note .nact button + button { border-left: 1px solid var(--line); }
   .note .nact button:hover { background: var(--bg3); color: var(--text); } .note .nact svg { width: 12px; height: 12px; } .note .nact [data-note-x] svg { width: 17px; height: 17px; }
   .notes .nfoot { display: flex; justify-content: flex-end; gap: 6px; }
+  .notes.inl { flex-direction: row-reverse; align-items: stretch; min-width: 0; } .notes.inl .nall { padding: 0 9px; }   /* phones, collapsed: "+N" / "Clear" beside the one note, all inside the top bar */
   .notes .nall { pointer-events: auto; padding: 4px 10px; border-radius: 7px; font-size: 12px; color: var(--muted); background: var(--bg2); border: 1px solid var(--line); }
   @keyframes noteIn { from { opacity: 0; transform: translateY(-6px); } }
-  @media (min-width: 768px) { .notes { top: 56px; right: 76px; max-width: 420px; } }
+  @media (min-width: 768px) { .notes { top: 56px; right: 76px; max-width: 420px; } .note { padding: 7px 6px 7px 10px; } .note .nact { margin: -7px -6px -7px 0; } }
   /* Alerts sheet */
   .lm.alm .field, .lmnew.alm .field { flex: 1; min-width: 0; height: 40px; } .lm.alm .ak, .lmnew.alm .ak { flex: 0 0 122px; color: var(--text); font-size: 14px; } .alm .ast { flex: 0 0 auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   .alm .ast.hit { color: #f7a600; }
@@ -905,7 +906,7 @@
 
 <script src="https://s3.tradingview.com/tv.js"></script>
 <script>
-const APP_VERSION = '18.9';  // bump on every push to main
+const APP_VERSION = '19.0';  // bump on every push to main
 const KEY = 'tvwl.state.v2';
 const INTERVALS = [['1m', '1'], ['5m', '5'], ['15m', '15'], ['30m', '30'], ['1h', '60'], ['4h', '240'], ['1D', 'D'], ['1W', 'W']];
 const intervalLabel = v => INTERVALS.find(x => x[1] === v)?.[0] || (/^\d+$/.test(v) ? (+v < 60 ? v + 'm' : (+v / 60) + 'h') : v);
@@ -2645,9 +2646,9 @@ function alertIcons(sym, only) {   // only: 'buy' / 'sell' — the tag for that 
     const tip = all.map(x => `${x.l.k === 'buy' ? 'Buy' : 'Sell'} ${fmtPrice(x.l.p)}${x.d == null ? '' : x.d <= 0 ? ' — reached' : ' — ' + pc(x) + '% away'}`).join('\n');
     return `<i class="pt ${k}${zone ? ' in' : ''}" title="${esc(tip)}"><b>${ch}</b>${zone || best.d == null ? '' : `<span>${pc(best)}</span>`}</i>`;
   };
-  const al = pick('alert'), ring = al.filter(l => l.hit && !l.ack), armed = al.filter(l => !l.hit);
+  const al = pick('alert'), ring = al.filter(l => l.hit && !l.ack && !noteGone('l:' + sym + ':' + l.id, l.hit)), armed = al.filter(l => !l.hit);
   const bell = ring.length || armed.length ? `<i class="bell${ring.length ? ' hit' : ''}" title="${ring.length ? 'Alert fired at ' + ring.map(l => fmtPrice(l.p)).join(', ') : 'Alert at ' + armed.map(l => fmtPrice(l.p)).join(', ')}">${ICON.bell}</i>` : '';
-  const fol = pick('follow'), folHit = (state.notifLog || []).some(e => e.kind === 'follow' && e.note && !e.ack && e.sym === sym);
+  const fol = pick('follow'), folHit = (state.notifLog || []).some(e => e.kind === 'follow' && e.note && !e.ack && e.sym === sym && !noteGone(e.key, e.t));
   const folTag = fol.length ? `<i class="fol${folHit ? ' hit' : ''}" title="Follow ${[...new Set(fol.map(l => l.g))].map(g => followPair(sym, g).map(l => fmtPrice(l.p)).join(' / ')).join(', ')}">${ALERT_TAG.follow}</i>` : '';
   return near() + bell + folTag;
 }
@@ -2804,10 +2805,18 @@ function paintNotify() {
 }
 // Notes: every fired alert / reached point not yet dismissed, and every fresh earnings result (last 2 days) of a
 // listed symbol not yet dismissed. Derived from state each time; dismissing writes `ack` / `state.seen` (synced).
-// A note dismisses itself after NOTE_MS on screen: counted on this device from when it first showed with the page visible
-// (a return to the page starts the minute again), and never while the mouse is over the notes.
+// A note leaves after NOTE_MS on screen: counted on this device from when it first showed with the page visible (a return
+// to the page starts the minute again), and never while the mouse is over the notes. That is per device (v19.0): it goes
+// into `noteHide` (localStorage, key → the note's fire time, so a re-armed alert that fires again shows again) and is not
+// an `ack`, so every other device still shows it for its own minute; the row's amber bell / follow tag follow the same rule.
 const pageStart = Date.now(), notesKnown = new Set(), NOTE_MS = 60000, noteSeen = new Map();
-let noteTimer = 0;
+let noteTimer = 0, noteHide = (() => { try { return JSON.parse(localStorage.getItem('tvwl.noteHide.v1')) || {}; } catch (_) { return {}; } })();
+const noteGone = (key, at) => noteHide[key] >= at;
+function hideNotes(list) {
+  for (const n of list) noteHide[n.key] = n.at;
+  noteHide = Object.fromEntries(Object.entries(noteHide).sort((a, b) => b[1] - a[1]).slice(0, 300));
+  try { localStorage.setItem('tvwl.noteHide.v1', JSON.stringify(noteHide)); } catch (_) {}
+}
 document.addEventListener('visibilitychange', () => { if (!document.hidden && $('notes')) { noteSeen.clear(); renderNotes(); } });
 let notesOpen = false;
 function noteItems() {
@@ -2842,12 +2851,13 @@ function renderNotes() {
   // every note goes into the history once (plain text: the sub line loses its colored spans)
   if (fresh.map(n => logNote({ key: n.key, t: n.at, sym: n.sym, kind: n.cls.trim().split(' ').pop(), msg: n.msg, sub: n.sub.replace(/<[^>]+>/g, ''), ...(n.nums?.lvl != null ? { ...n.nums, dir: n.dir } : {}) })).some(Boolean)) save();
   if (fresh.length && Date.now() - pageStart > 15000) { const n0 = fresh.sort((a, b) => b.at - a.at)[0]; chime(n0.dir, n0.snd || defaultSound(n0.cls === 'follow' ? 'follow' : 'alert')); fresh.forEach(n => { if (pushState === 'on' && ['follow', 'alert', 'buy', 'sell'].includes(n.cls.trim().split(' ').pop())) return;   /* the room pushes these */ const t = noteText({ sym: n.sym, kind: n.cls.trim().split(' ').pop(), msg: n.msg, sub: n.sub.replace(/<[^>]+>/g, ''), dir: n.dir, ...n.nums }); sysNotify(t.title, t.body, n.sym); }); }   // the newest note sets the chime: its direction and its alert's own sound
-  if (!document.hidden) {   /* a minute on screen, then gone like its ✕ */
+  items = items.filter(n => !noteGone(n.key, n.at));
+  if (!document.hidden) {   /* a minute on screen, then gone from this device */
     const now = Date.now(), due = items.filter(n => now - (noteSeen.get(n.key) ?? (noteSeen.set(n.key, now), now)) >= NOTE_MS);
-    if (due.length && !(matchMedia('(hover: hover)').matches && box.matches(':hover'))) { due.forEach(n => { ackNote(n.key); noteSeen.delete(n.key); }); items = items.filter(n => !due.includes(n)); save(); patchRows(false); }
+    if (due.length && !(matchMedia('(hover: hover)').matches && box.matches(':hover'))) { hideNotes(due); due.forEach(n => noteSeen.delete(n.key)); items = items.filter(n => !due.includes(n)); patchRows(false); }
     clearTimeout(noteTimer); if (items.length) noteTimer = setTimeout(renderNotes, Math.max(1000, NOTE_MS + 100 - (now - Math.min(...items.map(n => noteSeen.get(n.key) ?? now)))));   /* its own timer: a closed market sends no quotes to re-render on */
   }
-  const shown = notesOpen ? items : items.slice(0, 2);   // two at a time; the rest behind "+N more"
+  const cap = isPhone() ? 1 : 2, shown = notesOpen ? items : items.slice(0, cap), row = isPhone() && !notesOpen;   /* two at a time (phones one: it fits the top bar and leaves the chart clear); the rest behind "+N more" */
   // Shown short: the title says what happened (same words as the system notification), the second line only how long
   // ago — earnings keep their EPS / revenue line. Prices stay in the history / push body.
   const view = n => {
@@ -2855,9 +2865,9 @@ function renderNotes() {
     return { title: `<b>${esc(short(n.sym))}</b> ${shortWhat({ sym: n.sym, kind, msg: n.msg, sub: n.sub.replace(/<[^>]+>/g, ''), dir: n.dir, ...n.nums })}`, sub: [timeAgo(n.at), n.cls.startsWith('earn') ? n.sub : ''].filter(Boolean).join(' · ') };
   };
   const html = shown.map(n => { const v = view(n); return `<div class="note ${n.cls}"><span class="ni">${n.icon}</span><button class="nt" data-note-sym="${esc(n.sym)}" title="${esc(n.sub.replace(/<[^>]+>/g, ''))}">${v.title}<small>${v.sub}</small></button><span class="nact">${n.cls.startsWith('earn') ? '' : `<button data-note-edit="${esc(n.sym)}" title="Edit alerts of ${esc(short(n.sym))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>`}<button data-note-x="${esc(n.key)}" title="Dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div>`; }).join('')
-    + (items.length > 2 ? `<div class="nfoot"><button class="nall" data-note-more>${notesOpen ? 'Show less' : `+${items.length - 2} more`}</button><button class="nall" data-note-all>Dismiss all</button></div>` : '');
+    + (items.length > cap ? `<div class="nfoot"><button class="nall" data-note-more>${notesOpen ? 'Show less' : `+${items.length - cap}${row ? '' : ' more'}`}</button><button class="nall" data-note-all>${row ? 'Clear' : 'Dismiss all'}</button></div>` : '');
   if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
-  box.hidden = !items.length; if (items.length <= 2) notesOpen = false;
+  box.classList.toggle('inl', row);   /* not `row`: that is the list rows' class */ box.hidden = !items.length; if (items.length <= cap) notesOpen = false;
 }
 function ackNote(key) {
   const [t, sym, id] = [key.slice(0, 1), ...key.slice(2).split(/:(?=[^:]+$)/)];
