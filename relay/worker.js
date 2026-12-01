@@ -4,6 +4,9 @@
 // Also: GET /search (symbol search proxy), GET/PUT /state/<code> and the /sync/<code> websocket (watchlists synced across
 // devices, one SyncRoom Durable Object per code).
 import { DurableObject } from 'cloudflare:workers';
+// Alert checking, follow pairs, note text and formatting are shared with the page (../core.js; wrangler bundles it).
+import TVCore from '../core.js';
+const { nyParts, usPhase, noteText: pushText, alertBucket, armed, crossed, checkLines } = TVCore;
 
 const UPSTREAM = 'https://data.tradingview.com/socket.io/websocket?from=chart%2F&type=chart';
 // Only these page origins may use the relay (plus private-LAN dev servers, e.g. a phone on the same Wi-Fi).
@@ -59,19 +62,7 @@ async function webPush(sub, text, vapid) {
 // ---- Server-side alert check (the client's checkAlerts / followFire, for when no device is connected) ----
 const CHECK_MS = 20000, LIVE_MS = 100000;
 const US_EX = new Set(['NASDAQ', 'NYSE', 'AMEX', 'NYSEARCA', 'ARCA', 'BATS']);
-const NF2 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const fmtPrice = p => { const a = Math.abs(p); return a >= 1e12 ? (p / 1e12).toFixed(2) + 'T' : a >= 1e9 ? (p / 1e9).toFixed(2) + 'B' : a >= 1 || a === 0 ? NF2.format(p) : p.toFixed(Math.min(10, 3 - Math.floor(Math.log10(a)))); };
-const fmtStep = v => String(+(+v).toPrecision(6));
-const short = sym => sym.includes(':') ? sym.split(':')[1] : sym;
-const etMin = () => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(new Date()).map(x => [x.type, x.value])); return +p.hour * 60 + +p.minute; };
-// Alerts are checked once per wall-clock minute (like the client).
-const alertBucket = () => Math.floor(Date.now() / 60000);
-function usPhase() {   // like the client's sessionPhase: closed / night / pre / open / post (New York time)
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(new Date()).map(x => [x.type, x.value]));
-  const m = +p.hour * 60 + +p.minute, wd = p.weekday;
-  if (wd === 'Sat' || (wd === 'Sun' && m < 1200) || (wd === 'Fri' && m >= 1200)) return 'closed';
-  return m < 240 || m >= 1200 ? 'night' : m < 570 ? 'pre' : m < 960 ? 'open' : 'post';
-}
+const etMin = () => nyParts().m;
 // Live prices from one short TradingView quote session (the same unauthorized feed the app uses: US stocks real-time
 // via Cboe One, overnight via the BOATS twin), picked like the client's livePrice: regular session → last; pre / post →
 // the extended price (rtc); overnight → BOATS last, else rtc; weekend → US stocks skipped. A price older than the start
@@ -139,70 +130,6 @@ async function scanPrices(syms) {
   }
   return out;
 }
-// Notification text: the client's noteText (index.html), kept in step — iOS cuts titles short, numbers go in the body.
-function pushText(e) {
-  const s = short(e.sym), n = v => String(fmtPrice(+v)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-  // One format for every alert: title "<TICKER> above|below|buy|sell <limit>", body "<TICKER> <price> <±day %>"
-  // (VIX above 88 / VIX 88.1 +5.2%); numbers without trailing zeros.
-  const num = v => typeof v === 'number' ? n(v) : String(v).replace(/,/g, '') === '' ? '' : n(+String(v).replace(/,/g, ''));
-  const body = (px, chg) => px == null ? '' : `${s} ${num(px)}${chg != null && isFinite(chg) ? ` ${chg >= 0 ? '+' : '−'}${Math.abs(chg).toFixed(1)}%` : ''}`;
-  if ((e.kind === 'follow' || e.kind === 'alert') && e.lvl != null) return { title: `${s} ${e.dir > 0 ? 'above' : 'below'} ${num(e.lvl)}`, body: body(e.px, e.chg) };
-  if ((e.kind === 'buy' || e.kind === 'sell') && e.lvl != null) return { title: `${s} ${e.kind} ${num(e.lvl)}`, body: body(e.px, e.chg) };
-  const m = /^(?:Follow ±[\d.]+|Alert): crossed (above|below) (\S+)$/.exec(e.msg || '');   // older entries
-  if (m) { const a = /^at (\S+)/.exec(e.sub || ''); return { title: `${s} ${m[1]} ${num(m[2])}`, body: a ? body(a[1]) : '' }; }
-  const pt = /^(Buy|Sell) point reached (\S+)$/.exec(e.msg || '');
-  if (pt) { const a = /^at (\S+)/.exec(e.sub || ''); return { title: `${s} ${pt[1].toLowerCase()} ${num(pt[2])}`, body: a ? body(a[1]) : '' }; }
-  if (/^Earnings /.test(e.msg || '')) return { title: `${s} earnings ${e.msg.slice(9)}`, body: e.sub || '' };
-  return { title: `${s} · ${e.msg}`, body: e.sub || '' };
-}
-// mutates doc: hits, follow moves, notifLog entries (same keys as the client's). only: 'follow' (pairs + their quiet-period
-// notes) or 'other' (alerts, buy / sell points). force: follow line ids crossed 5 s ago (debounce) that fire on this price
-// even when it is back inside (re-centred on that level), unless their pair already fired here.
-function checkLines(doc, prices, { only, force } = {}) {
-  const now = Date.now(), log = doc.notifLog = Array.isArray(doc.notifLog) ? doc.notifLog : [];
-  const note = e => { if (!log.some(x => x.key === e.key)) log.unshift(e); };
-  let fired = 0;
-  // A follow pair's own notify period (`n` minutes; the client's followFire / followNote): moves inside it stay quiet and
-  // keep the latest trigger (`nt`), which is sent once the period is over.
-  const fnote = (sym, pair, s, { lvl, dir, px, c }) => {
-    const a = pair[0]; for (const x of pair) { x.na = now; delete x.nt; }
-    note({ key: `f:${sym}:${a.g}:${Math.round(c / s)}:${Math.floor(now / 60000)}`, t: now, sym, kind: 'follow', note: true, dir, lvl, px, ...(dayChg[sym] != null ? { chg: +dayChg[sym].toFixed(2) } : {}), lo: +(c - s).toPrecision(10), hi: +(c + s).toPrecision(10), ...(a.snd ? { snd: a.snd } : {}),
-      msg: `Follow ±${fmtStep(s)}: crossed ${dir > 0 ? 'above' : 'below'} ${fmtPrice(lvl)}`, sub: `at ${fmtPrice(px)} · now ${fmtPrice(c - s)} / ${fmtPrice(c + s)}` });
-  };
-  for (const [sym, lines] of Object.entries(only === 'other' ? {} : doc.lines || {})) {
-    if (!Array.isArray(lines)) continue;
-    for (const g of new Set(lines.filter(x => x.k === 'follow' && x.nt).map(x => x.g))) {
-      const pair = lines.filter(x => x.k === 'follow' && x.g === g), a = pair.find(x => x.nt);
-      if (now - (a.na || 0) >= (+a.n || 0) * 60000) { fnote(sym, pair, a.s, a.nt); fired++; }
-    }
-  }
-  const movedG = new Set();
-  for (const [sym, lines] of Object.entries(doc.lines || {})) {
-    const p = prices[sym]; if (p == null || !Array.isArray(lines)) continue;
-    const cand = [...lines.filter(ln => ln.k && !ln.hit && ln.d && (ln.d > 0 ? p >= ln.p : p <= ln.p))];
-    for (const ln of lines) if (force?.has(ln.id) && ln.k === 'follow' && !cand.some(x => x.g === ln.g)) cand.push(ln);   // back inside: still the crossed line
-    for (const ln of cand) {
-      if (only && (only === 'follow') !== (ln.k === 'follow')) continue;
-      if (ln.k === 'follow') { if (movedG.has(ln.g)) continue; movedG.add(ln.g); }
-      fired++;
-      if (ln.k === 'follow') {
-        const s = ln.s, lvl = ln.p, up0 = ln.d > 0; let c = lvl;
-        if (up0) while (p >= c + s) c += s; else while (p <= c - s) c -= s;
-        const pair = lines.filter(x => x.k === 'follow' && x.g === ln.g);
-        for (const x of pair) { const up = x === ln ? up0 : x.p > lvl; x.p = +(up ? c + s : c - s).toPrecision(10); x.d = up ? 1 : -1; }
-        const trig = { lvl, dir: up0 ? 1 : -1, px: p, c };
-        if (+ln.n && now - (ln.na || 0) < ln.n * 60000) { for (const x of pair) x.nt = trig; } else fnote(sym, pair, s, trig);
-      } else {
-        ln.hit = now; ln.at = p;
-        const what = ln.k === 'buy' ? 'Buy point reached' : ln.k === 'sell' ? 'Sell point reached' : `Alert: crossed ${ln.d > 0 ? 'above' : 'below'}`;
-        note({ key: 'l:' + sym + ':' + ln.id, t: now, sym, kind: ln.k, dir: ln.d, lvl: ln.p, px: p, ...(dayChg[sym] != null ? { chg: +dayChg[sym].toFixed(2) } : {}), msg: `${what} ${fmtPrice(ln.p)}`, sub: `at ${fmtPrice(p)}` });
-      }
-    }
-  }
-  if (log.length > 100) log.length = 100;
-  return fired;
-}
-
 // One Durable Object per sync code (`SyncRoom`): it stores that code's lists and holds the websockets of the devices
 // using the code, so a save on one device reaches the others at once.
 //   GET  /state/<code>                → { updatedAt, lists } or 404
@@ -363,7 +290,7 @@ export class SyncRoom extends DurableObject {
   }
   async ensureAlarm() {
     const d = await this.ctx.storage.get('doc'), lines = d?.lines || {};
-    if (!Object.values(lines).some(L => Array.isArray(L) && L.some(l => l.k && !l.hit && l.d))) return;
+    if (!Object.values(lines).some(L => Array.isArray(L) && L.some(armed))) return;
     if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
   }
   // The single place alerts are checked (since v17.8 the app no longer fires them when it has a sync code): once a minute
@@ -371,7 +298,7 @@ export class SyncRoom extends DurableObject {
   // price then (the crossed line even if it's back inside). Notes go into the doc (devices show them) and out as push.
   async alarm() {
     const d0 = await this.ctx.storage.get('doc'), lines = d0?.lines || {};
-    const syms = Object.keys(lines).filter(s => Array.isArray(lines[s]) && lines[s].some(l => l.k && !l.hit && l.d)); if (!syms.length) return;
+    const syms = Object.keys(lines).filter(s => Array.isArray(lines[s]) && lines[s].some(armed)); if (!syms.length) return;
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
     const bucket = alertBucket(); if (bucket === (await this.ctx.storage.get('checkBucket'))) return;   // once a minute
     await this.ctx.storage.put('checkBucket', bucket);
@@ -380,15 +307,15 @@ export class SyncRoom extends DurableObject {
     // alerts / points now, and which follow lines are crossed
     let d = await this.ctx.storage.get('doc'); if (!d) return;
     let next = structuredClone(d);
-    const crossed = new Set(), csyms = new Set();
-    for (const [sym, L] of Object.entries(next.lines || {})) { const p = p1[sym]; if (p == null || !Array.isArray(L)) continue; for (const ln of L) if (ln.k === 'follow' && !ln.hit && ln.d && (ln.d > 0 ? p >= ln.p : p <= ln.p)) { crossed.add(ln.id); csyms.add(sym); } }
-    if (checkLines(next, p1, { only: 'other' })) await this.commit(d, next);
+    const hitIds = new Set(), csyms = new Set(), chg = sym => dayChg[sym];
+    for (const [sym, L] of Object.entries(next.lines || {})) { const p = p1[sym]; if (p == null || !Array.isArray(L)) continue; for (const ln of L) if (ln.k === 'follow' && armed(ln) && crossed(ln, p)) { hitIds.add(ln.id); csyms.add(sym); } }
+    if (checkLines(next, p1, { only: 'other', chg })) await this.commit(d, next);
     // follow: 5 s debounce on the crossed symbols, then the pairs (and notes whose quiet period ended)
     let p2 = p1;
-    if (crossed.size) { await sleep(5000); const q = await prices([...csyms]); p2 = { ...p1, ...(q || {}) }; }
+    if (hitIds.size) { await sleep(5000); const q = await prices([...csyms]); p2 = { ...p1, ...(q || {}) }; }
     d = await this.ctx.storage.get('doc'); if (!d) return;
     next = structuredClone(d);
-    if (checkLines(next, p2, { only: 'follow', force: crossed })) await this.commit(d, next);
+    if (checkLines(next, p2, { only: 'follow', force: hitIds, chg })) await this.commit(d, next);
   }
   async commit(d, next) {   // store a checked doc, send it to the open devices, push its new notes
     next.updatedAt = Math.max(Date.now(), d.updatedAt + 1);
