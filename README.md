@@ -4,7 +4,7 @@ A personal, TradingView-style watchlist in a single `index.html`: several lists,
 
 Live: https://arikanorh.github.io/tv-watchlist/ · https://tv-watchlist.pages.dev (both serve `main`). Installable on iOS as a home-screen app.
 
-This file is the map: what the app does, where each piece of data comes from, and **which parts depend on undocumented TradingView behaviour** — so that when something stops working we know what broke and what to replace it with. Protocol details (framing, payloads, fields) live in [DATA-SOURCES.md](DATA-SOURCES.md); the code map for working on it is in [CLAUDE.md](CLAUDE.md); the relay in [relay/README.md](relay/README.md).
+This file is the map: what the app does, where each piece of data comes from, and **which parts depend on undocumented TradingView behaviour** — so that when something stops working we know what broke and what to replace it with. Protocol details (framing, payloads, fields) live in [DATA-SOURCES.md](DATA-SOURCES.md); the code map for working on it is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (summary in [CLAUDE.md](CLAUDE.md)); the relay in [relay/README.md](relay/README.md).
 
 ## Features
 
