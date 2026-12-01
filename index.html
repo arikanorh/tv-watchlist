@@ -111,6 +111,7 @@
   .row[data-tone="neu"]::after { background: var(--muted); }
   .row .sym { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
   .row .stl { display: none; flex-shrink: 0; width: 13px; height: 13px; background: var(--pre); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center / contain no-repeat; }
+  [data-alt]::after { content: attr(data-alt); display: inline-block; margin-left: 4px; padding: 0 3px; border-radius: 3px; font-size: 9px; font-weight: 700; line-height: 13px; vertical-align: 1px; color: var(--bg); background: var(--accent); }   /* official feed: F = Finnhub, B = Binance */
   body.regular .row.delayed .px::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; position: relative; top: -1px; }   /* delayed feed in the regular session (Ext hidden): a grey dot before Last; otherwise the Ext dot turns grey */
   .row.stale .stl { display: block; } .row.stale .px, .row.stale .chg, .row.stale .ext { opacity: .35; text-decoration: line-through; text-decoration-thickness: 1px; }
   .row .sym b { flex-shrink: 0; font-weight: 600; white-space: nowrap; }   /* the ticker never shrinks; tags after it get clipped first */
@@ -907,9 +908,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script src="https://s3.tradingview.com/tv.js"></script>
-<script src="core.js?v=19.3"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.4"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.3';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.4';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -3286,10 +3287,20 @@ const tvStaleSince = sym => { const r = raw[sym], t = r?.lp_time * 1000; return 
 // (`ssDot`); in the regular session, with Ext hidden, a grey dot before Last.
 const delayMin = sym => altLive(sym) ? 0 : tvDelayMin(sym);
 const tvDelayMin = sym => { const um = String(raw[sym]?.update_mode || ''), d = /delayed_streaming_(\d+)/.exec(um); return d ? Math.round(d[1] / 60) : um === 'polled' ? 15 : um === 'endofday' ? 'EOD' : 0; };
+// Official-feed marker: a small "F" (Finnhub) / "B" (Binance) after the price whenever that feed is supplying it (altApply).
+const ALT_NAMES = { finnhub: ['F', 'Finnhub'], binance: ['B', 'Binance'] };
+function altMark(el, sym) {
+  if (!el) return;
+  const a = quotes[sym]?.alt, n = a && ALT_NAMES[a], v = n ? n[0] : '';
+  if ((el.dataset.alt || '') === v) return;
+  if (v) { el.dataset.alt = v; el.title = `Price from ${n[1]} (official feed): TradingView is ${altCfg.mode === 'prefer' ? 'set aside (Prefer)' : 'delayed, stale or down here'}`; }
+  else { delete el.dataset.alt; if (el.title.startsWith('Price from')) el.title = ''; }
+}
 function paintStale(row, sym) {
   const dm = delayMin(sym), dt = dm ? (dm === 'EOD' ? 'End-of-day data' : `Delayed ${dm} min`) : '', px = row.querySelector('.px');
   if (row.classList.contains('delayed') !== !!dm) row.classList.toggle('delayed', !!dm);
   if (px && (px.title || '') !== dt) px.title = dt;
+  altMark(px, sym);
   const t = staleSince(sym), on = !!t;
   if (row.classList.contains('stale') !== on) row.classList.toggle('stale', on);
   const tip = on ? `No data since ${new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}: these numbers may be old` : '';
@@ -3416,6 +3427,7 @@ function renderHeader() {
   if (document.title !== title) document.title = title;
   $('cbSym').textContent = short(sym);
   $('cbPx').textContent = fmtPrice(last);
+  altMark($('cbPx'), sym); altMark($('hsPx'), sym);
   $('cbChg').textContent = q ? pct(q.c) : '';
   $('cbChg').className = 'chg ' + (q ? dir(q.c) : '');
   document.querySelector('.sbtn').classList.toggle('has', !!sym);
