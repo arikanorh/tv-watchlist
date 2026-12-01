@@ -1668,6 +1668,8 @@ async function showOwnChart(sym) {
       const b = e.target.closest('[data-leg]'); if (!b) return; e.stopPropagation(); setChartOpt(b.dataset.leg, !chartOpts()[b.dataset.leg]);
     });
     own.sma = SMAS.map(([, , color]) => own.chart.addLineSeries({ color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }));
+    /* Supertrend: one series, colored per point; the jump at a trend flip is drawn transparent so the line breaks there */
+    own.st = own.chart.addLineSeries({ color: ST_UP, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
     /* RSI: its own overlay scale fixed to 0–100 in the bottom band; the candles' scale leaves room for it while it's on (ownRsi) */
     own.rsi = own.chart.addLineSeries({ color: RSI_COLOR, lineWidth: 1, priceScaleId: 'rsi', priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
     own.chart.priceScale('rsi').applyOptions({ scaleMargins: { top: 0.76, bottom: 0.03 }, visible: false });
@@ -1694,7 +1696,7 @@ function ownRequest(sym, iv) {
   own.want = { sym, iv };
   if (!own.ws || own.ws.readyState !== 1) { if (!own.ws || own.ws.readyState > 1) ownConnect(); return; }
   const n = ++own.n, cs = 'cs_' + n; own.sid = cs; own.intraday = /^\d+$/.test(iv);
-  own.series?.setData([]); own.vol?.setData([]); own.sma?.forEach(x => x.setData([])); own.rsi?.setData([]); own.rsiVals = null; own.hoverBar = null; own.meas = null; own.data = null; own.last = null; own.loaded = false; own.loadingMore = false; own.noMore = false; clearTimeout(own.moreTimer); ownBusy(); ownCountdown();   // no stale label from the previous symbol
+  own.series?.setData([]); own.vol?.setData([]); own.sma?.forEach(x => x.setData([])); own.st?.setData([]); own.stVals = null; own.rsi?.setData([]); own.rsiVals = null; own.hoverBar = null; own.meas = null; own.data = null; own.last = null; own.loaded = false; own.loadingMore = false; own.noMore = false; clearTimeout(own.moreTimer); ownBusy(); ownCountdown();   // no stale label from the previous symbol
   own.chart?.applyOptions({ timeScale: { timeVisible: own.intraday } });
   const f = (m, p) => own.ws.send(frame({ m, p }));
   // Delete only a session this socket created: deleting an unknown one is a protocol_error and TradingView drops the
@@ -1797,7 +1799,7 @@ function ownConnect() {
 }
 // Last-price label on the price axis, TradingView style: price, day change % and the bar-close countdown in one box
 // (the latter two per `state.chartOpts`, chart settings ⚙ at the bottom right). Countdown only for minute intervals.
-const chartOpts = () => ({ pct: true, countdown: true, sessions: true, volume: true, hilo: true, earnings: true, sma20: false, sma50: false, sma200: false, rsi: false, ohlc: true, session: '24h', dayline: 'prev', ...(state.chartOpts || {}) });
+const chartOpts = () => ({ pct: true, countdown: true, sessions: true, volume: true, hilo: true, earnings: true, sma20: false, sma50: false, sma200: false, supertrend: false, rsi: false, ohlc: true, session: '24h', dayline: 'prev', ...(state.chartOpts || {}) });
 function ownCountdown() {
   const cd = $('plabel'); if (!cd || !own.chart || !own.series) return;
   const b = own.last, y = b && own.active ? own.series.priceToCoordinate(b.close) : null;
@@ -1898,17 +1900,49 @@ function ownEarnings() {
 }
 // Legend rows: the hovered bar's values, else the latest; a row that is off is dimmed and struck through.
 const SMAS = [['sma20', 20, '#f7a600'], ['sma50', 50, '#4f8cff'], ['sma200', 200, '#ec407a']];
-const LEGS = [['volume', 'Vol'], ['sma20', 'SMA 20'], ['sma50', 'SMA 50'], ['sma200', 'SMA 200'], ['rsi', 'RSI 14'], ['hilo', 'High / Low']];
+const LEGS = [['volume', 'Vol'], ['sma20', 'SMA 20'], ['sma50', 'SMA 50'], ['sma200', 'SMA 200'], ['supertrend', 'Supertrend'], ['rsi', 'RSI 14'], ['hilo', 'High / Low']];
 const fmtVol = v => v >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(2) + 'K' : String(Math.round(v || 0));
 const smaAt = (n, i) => { if (!own.data || i < n - 1) return null; let t = 0; for (let k = i - n + 1; k <= i; k++) t += own.data[k].close; return t / n; };
 function ownSma(full) {   // full: recompute the whole line; otherwise just the newest point
-  ownRsi(full);
+  ownRsi(full); ownSupertrend(full);
   if (!own.sma || !own.data) return;
   SMAS.forEach(([k, n], j) => {
     const ser = own.sma[j]; if (!chartOpts()[k]) { if (full !== false) ser.setData([]); return; }
     if (full !== false) { const out = []; let t = 0; own.data.forEach((b, i) => { t += b.close; if (i >= n) t -= own.data[i - n].close; if (i >= n - 1) out.push({ time: b.time, value: t / n }); }); ser.setData(out); }
     else { const i = own.data.length - 1, v = smaAt(n, i); if (v != null) try { ser.update({ time: own.data[i].time, value: v }); } catch (_) {} }
   });
+}
+// Supertrend (ATR 10 with Wilder's smoothing, ×3, on hl2 — TradingView's defaults), chart option "Supertrend": green under
+// the price in an uptrend, red above it in a downtrend; the line breaks at a flip (a segment takes its start point's color, so the bar before a flip is transparent).
+const ST_N = 10, ST_M = 3, ST_UP = '#089981', ST_DN = '#f23645';
+function stCalc(d, n = ST_N, m = ST_M) {   /* [{time, value, up}] per bar from bar n − 1 */
+  const out = []; if (!d || d.length < n) return out;
+  let atr = 0, fu = 0, fl = 0, up = true;
+  for (let i = 0; i < d.length; i++) {
+    const b = d[i], pc = i ? d[i - 1].close : null;
+    const tr = pc == null ? b.high - b.low : Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc));
+    if (i < n) { atr += tr; if (i < n - 1) continue; atr /= n; } else atr = (atr * (n - 1) + tr) / n;
+    const hl2 = (b.high + b.low) / 2, bu = hl2 + m * atr, bl = hl2 - m * atr;
+    if (i === n - 1) { fu = bu; fl = bl; up = b.close >= hl2; }
+    else {
+      fu = bu < fu || pc > fu ? bu : fu; fl = bl > fl || pc < fl ? bl : fl;
+      up = up ? b.close >= fl : b.close > fu;
+    }
+    out.push({ time: b.time, value: up ? fl : fu, up });
+  }
+  return out;
+}
+const stAt = i => own.stVals?.[i - (ST_N - 1)] ?? null;   /* bar index → {value, up} */
+function ownSupertrend(full) {
+  if (!own.st) return;
+  if (!chartOpts().supertrend || !own.data) { if (full !== false) own.st.setData([]); own.stVals = null; return; }
+  const vals = own.stVals = stCalc(own.data);
+  const n = vals.length, pt = (v, i) => ({ time: v.time, value: v.value, color: i + 1 < n && vals[i + 1].up !== v.up ? 'transparent' : v.up ? ST_UP : ST_DN });
+  /* a tick only moves the newest point, unless it flips (or un-flips) the trend: the point before it changes color, so redraw */
+  const sig = n + ':' + (n > 1 && vals[n - 2].up !== vals[n - 1].up);
+  if (full !== false || sig !== own.stSig) own.st.setData(vals.map(pt));
+  else if (n) try { own.st.update(pt(vals[n - 1], n - 1)); } catch (_) {}
+  own.stSig = sig;
 }
 // RSI 14 (Wilder's smoothing on closes), chart option "RSI 14": a line in the bottom band (own 0–100 scale, 70 / 30 dashed);
 // the candles' scale shrinks to the top 70% and the volume sits at its bottom while it's on.
@@ -1945,7 +1979,7 @@ function ownPanes() {
   own.chart.priceScale('right').applyOptions({ scaleMargins: split ? { top: 0.1, bottom: H + 0.02 } : { top: 0.2, bottom: 0.1 } });
   own.chart.priceScale('vol').applyOptions({ scaleMargins: split ? { top: Math.max(0.05, 0.86 - H), bottom: H } : { top: 0.8, bottom: 0 } });
   own.chart.priceScale('rsi').applyOptions({ scaleMargins: max === 'rsi' ? { top: 0.04, bottom: 0.02 } : { top: 1 - H + 0.03, bottom: 0.015 } });
-  for (const s of [own.series, own.vol, ...(own.sma || [])]) s.applyOptions({ visible: main });
+  for (const s of [own.series, own.vol, ...(own.sma || []), ...(own.st ? [own.st] : [])]) s.applyOptions({ visible: main });
   own.rsi.applyOptions({ visible: on && max !== 'main' });
   $('ownChart').classList.toggle('rsimax', max === 'rsi');
 }
@@ -2033,6 +2067,7 @@ function ownVolLegend() {
     const k = row.dataset.leg, v = row.querySelector('b'); row.classList.toggle('off', !o[k]);
     if (k === 'volume') { v.textContent = fmtVol(b.vol); v.className = b.close >= b.open ? 'up' : 'down'; }
     else if (k === 'hilo') { const h = own.hiloVals; v.innerHTML = h ? `<span class="up">${fmtPrice(h[0])}</span> <span class="down">${fmtPrice(h[1])}</span>` : '–'; v.className = ''; v.style.color = ''; }
+    else if (k === 'supertrend') { const st = stAt(i < 0 ? (own.data?.length || 0) - 1 : i); v.textContent = st ? fmtPrice(st.value) : '–'; v.className = ''; v.style.color = st ? (st.up ? ST_UP : ST_DN) : ''; }
     else if (k === 'rsi') { const r = rsiAt(i < 0 ? (own.data?.length || 0) - 1 : i); v.textContent = r == null ? '–' : r.toFixed(1); v.className = ''; v.style.color = RSI_COLOR; }
     else { const s = SMAS.find(x => x[0] === k), val = smaAt(s[1], i < 0 ? (own.data?.length || 0) - 1 : i); v.textContent = val == null ? '–' : fmtPrice(val); v.className = ''; v.style.color = s[2]; }
   }
@@ -2068,6 +2103,7 @@ const CHART_OPTS = [
   ['sma20', 'SMA 20', '20-bar simple moving average (amber).'],
   ['sma50', 'SMA 50', '50-bar simple moving average (blue).'],
   ['sma200', 'SMA 200', '200-bar simple moving average (pink).'],
+  ['supertrend', 'Supertrend', 'Supertrend (ATR 10, ×3): green under the price in an uptrend, red above it in a downtrend.'],
   ['rsi', 'RSI 14', 'Relative Strength Index (14 bars) in a band along the bottom, 70 / 30 marked.'],
   ['ohlc', 'OHLC', 'Open, high, low, close and % change of the bar under the pointer (else the latest), next to the intervals.'],
 ];
@@ -2077,6 +2113,7 @@ function setChartOpt(k, on) {
   if (k === 'session') { if (own.active) ownRequest(state.symbol, state.interval); }
   else if (k === 'volume') { own.vol?.setData(on && own.data ? own.data.map(volBar) : []); ownVolLegend(); }
   else if (SMAS.some(x => x[0] === k)) { ownSma(true); ownVolLegend(); }
+  else if (k === 'supertrend') { ownSupertrend(true); ownVolLegend(); }
   else if (k === 'rsi') { ownRsi(true); ownVolLegend(); }
   else if (k === 'hilo') { ownHiLo(); ownVolLegend(); }
   else if (k === 'ohlc') ownOhlc();
@@ -2094,6 +2131,7 @@ const CHART_TOOLS = [
   ['sma20', 'SMA 20', TI('<path d="M3 16c4-6 8-7 18-9" stroke="#f7a600"/>', '<b>20</b>')],
   ['sma50', 'SMA 50', TI('<path d="M3 16c4-6 8-7 18-9" stroke="#4f8cff"/>', '<b>50</b>')],
   ['sma200', 'SMA 200', TI('<path d="M3 16c4-6 8-7 18-9" stroke="#ec407a"/>', '<b>200</b>')],
+  ['supertrend', 'Supertrend (ATR 10, ×3)', TI('<path d="M3 17l5-4 3 2" stroke="#089981"/><path d="M13 7l4 3 4-4" stroke="#f23645"/>', '<b>ST</b>')],
   ['rsi', 'RSI 14', TI('<path d="M3 15l4-5 4 4 4-7 6 8" stroke="#7e57c2"/>', '<b>RSI</b>')],
   ['hilo', 'Visible high / low', TI('<path d="M12 3v8M8 7l4-4 4 4M12 21v-8M8 17l4 4 4-4"/>')],
   ['earnings', 'Earnings markers', TI('<circle cx="12" cy="12" r="9"/><path d="M14.5 8h-5v8h5M9.5 12h4"/>')],
