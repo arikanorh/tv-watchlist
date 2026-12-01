@@ -28,9 +28,12 @@ Add any new page origin to `ALLOWED_ORIGINS` in `worker.js`.
 
 - `GET /analysis/<code>` → `{ [sym]: { t, tone: 'pos'|'neg'|'neu', text, earn? } }`; `PUT /analysis/<code>` `{ items: { [sym]: { tone, text, earn? } }, drop?: [sym] }` merges (allowed Origin only). `earn` = `{ rt, tone, text }`, the analysis of the latest earnings report (`rt` = report time, unix s; text ≤ 800 chars): kept when an item comes without it, replaced when given, removed with `earn: null`. Stored in the code's SyncRoom; written daily by the cloud routine.
 
-## Official price fallback (optional)
+## Official price feed (Finnhub)
 
-Set `npx wrangler secret put FINNHUB_KEY` (a free key from finnhub.io) and the alert check fills US stocks the TradingView quote session didn't price during the regular session from Finnhub's REST `/quote` (real-time, at most 20 symbols a check), before falling back to the delayed scanner. Without the secret nothing changes.
+The key lives only here, as the worker secret `FINNHUB_KEY` (a free key from finnhub.io): Cloudflare dashboard → Workers & Pages → `tv-watchlist-relay` → Settings → Variables and Secrets → Add → type Secret, name `FINNHUB_KEY`; or `cd relay && npx wrangler secret put FINNHUB_KEY`. It takes effect at once, no redeploy.
+
+- `GET /finnhub/quote?symbol=AAPL` → Finnhub `/quote` (cached 15 s); websocket `/finnhub/ws` → Finnhub's trade stream, piped by the runtime. Allowed origins only; 503 without the secret.
+- The alert check fills US stocks the TradingView quote session didn't price during the regular session from Finnhub `/quote` (at most 20 symbols a check), before the delayed scanner.
 
 ## Web Push
 

@@ -1581,7 +1581,13 @@ function onFeederMessage(e) {
    open, like TradingView's daily bar). Extended hours, indices, FX, BIST stay on TradingView. The override happens in
    onQuote (altApply), so rows, sentiment, alerts and the details panel all see it. */
 const ALT_KEY = 'tvwl.altFeed.v1', ALT_MODES = [['off', 'Off'], ['fallback', 'Fallback'], ['prefer', 'Prefer']];
-const altCfg = (() => { try { return { mode: 'off', key: '', ...JSON.parse(localStorage.getItem(ALT_KEY) || '{}') }; } catch (_) { return { mode: 'off', key: '' }; } })();
+// Default Fallback: Binance needs no key and Finnhub goes through the relay, whose worker secret FINNHUB_KEY holds the key
+// (the browser never sees it). A key typed here (optional) talks to Finnhub directly instead.
+const altCfg = (() => { try { return { mode: 'fallback', key: '', ...JSON.parse(localStorage.getItem(ALT_KEY) || '{}') }; } catch (_) { return { mode: 'fallback', key: '' }; } })();
+const FH_RELAY = RELAY_WS.replace(/^wss:/, 'https:') + 'finnhub/';
+const fhWsUrl = () => altCfg.key ? 'wss://ws.finnhub.io?token=' + encodeURIComponent(altCfg.key) : RELAY_WS + 'finnhub/ws';
+const fhQuoteUrl = t => altCfg.key ? `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(t)}&token=${encodeURIComponent(altCfg.key)}` : FH_RELAY + 'quote?symbol=' + encodeURIComponent(t);
+let fhNoKey = false;   // the relay answered 503: no FINNHUB_KEY secret, so don't keep trying
 const altSave = () => { try { localStorage.setItem(ALT_KEY, JSON.stringify(altCfg)); } catch (_) {} };
 const alt = {};   // sym → { p, t (ms), pc (stocks: previous close), pcAt, o (crypto: today's open), src: 'finnhub' | 'binance' }
 const altStat = { fh: 'off', bn: 'off', fhN: 0, bnN: 0 };
@@ -1623,7 +1629,7 @@ function altSync() {
   const on = altCfg.mode !== 'off';
   const { fh, bn } = on ? altWant() : { fh: [], bn: [] };
   // Finnhub: websocket for trades, REST for the previous close (and a first price before any trade)
-  if (!on || !altCfg.key || !fh.length) { if (fhWs) { fhWs.onclose = null; fhWs.close(); fhWs = null; } fhSubs = new Set(); altStat.fh = !on ? 'off' : !altCfg.key ? 'no key' : 'no symbols'; }
+  if (!on || fhNoKey || !fh.length) { if (fhWs) { fhWs.onclose = null; fhWs.close(); fhWs = null; } fhSubs = new Set(); altStat.fh = !on ? 'off' : fhNoKey ? 'relay has no key (FINNHUB_KEY)' : 'no symbols'; }
   else {
     if (!fhWs) fhConnect();
     else if (fhWs.readyState === 1) {
@@ -1636,7 +1642,7 @@ function altSync() {
     fhQueue = fh.filter(s => !(alt[s]?.pcAt >= day));
     if (fhQueue.length && !fhRestTimer) fhRest();
   }
-  altStat.fhN = on && altCfg.key ? fh.length : 0;
+  altStat.fhN = on && !fhNoKey ? fh.length : 0;
   // Binance: one combined stream of daily klines (o = today's 00:00 UTC open, c = last); re-opened when the set changes
   const key = bn.map(bnSym).sort().join('/');
   if (key !== bnKey) { bnKey = key; if (bnWs) { bnWs.onclose = null; bnWs.close(); bnWs = null; } if (key) bnConnect(); else altStat.bn = on ? 'no symbols' : 'off'; }
@@ -1645,7 +1651,7 @@ function altSync() {
 }
 function fhConnect() {
   clearTimeout(fhTimer); altStat.fh = 'connecting'; fhSubs = new Set();
-  const w = fhWs = new WebSocket('wss://ws.finnhub.io?token=' + encodeURIComponent(altCfg.key));
+  const w = fhWs = new WebSocket(fhWsUrl());
   w.onopen = () => { fhRetry = 0; altStat.fh = 'live'; clog('info', 'finnhub: socket open'); altSync(); };
   w.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
@@ -1657,17 +1663,18 @@ function fhConnect() {
   };
   w.onclose = e => {
     if (fhWs !== w) return;
-    fhWs = null; altStat.fh = altStat.fh.startsWith('error') ? altStat.fh : altStat.fh === 'connecting' ? 'error: could not connect (check the key)' : 'reconnecting';
+    fhWs = null; altStat.fh = altStat.fh.startsWith('error') ? altStat.fh : altStat.fh === 'connecting' ? (altCfg.key ? 'error: could not connect (check the key)' : 'error: could not connect') : 'reconnecting';
     clog('warn', 'finnhub: socket closed', { code: e.code });
-    fhTimer = setTimeout(() => { if (altCfg.mode !== 'off' && altCfg.key) fhConnect(); }, Math.min(60000, 2000 * 2 ** fhRetry++));
+    fhTimer = setTimeout(() => { if (altCfg.mode !== 'off' && !fhNoKey) fhConnect(); }, Math.min(60000, 2000 * 2 ** fhRetry++));
   };
 }
 async function fhRest() {
   fhRestTimer = null;
-  const sym = fhQueue.shift(); if (!sym || altCfg.mode === 'off' || !altCfg.key) return;
+  const sym = fhQueue.shift(); if (!sym || altCfg.mode === 'off' || fhNoKey) return;
   try {
-    const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(fhSym(sym))}&token=${encodeURIComponent(altCfg.key)}`);
-    if (r.status === 401 || r.status === 403) { altStat.fh = 'error: key rejected'; fhQueue = []; return; }
+    const r = await fetch(fhQuoteUrl(fhSym(sym)));
+    if (r.status === 503 && !altCfg.key) { fhNoKey = true; fhQueue = []; altSync(); return; }
+    if (r.status === 401 || r.status === 403) { altStat.fh = altCfg.key ? 'error: key rejected' : 'error: relay refused'; fhQueue = []; return; }
     if (r.status === 429) { fhQueue.unshift(sym); fhRestTimer = setTimeout(fhRest, 30000); return; }
     const q = await r.json();
     if (q && q.pc) {
@@ -1694,10 +1701,10 @@ function bnConnect() {
   };
 }
 function altSettingsHtml() {
-  return `<div class="setrow altf" id="altRow"><span><b>Official feed</b><small>Finnhub for US stocks (regular session, needs a free key from <a href="https://finnhub.io/register" target="_blank" rel="noopener">finnhub.io</a>) and Binance's public stream for BINANCE pairs. Fallback uses it only where TradingView is delayed, stale or down; Prefer always. The key stays on this device.</small>
+  return `<div class="setrow altf" id="altRow"><span><b>Official feed</b><small>Finnhub for US stocks (regular session, through the relay, which holds the key) and Binance's public stream for BINANCE pairs. Fallback uses it only where TradingView is delayed, stale or down; Prefer always. A key of your own (optional) talks to Finnhub directly from this device.</small>
     <small id="altStat"></small></span>
     <div class="altc"><select class="field" id="altMode">${ALT_MODES.map(([v, t]) => `<option value="${v}"${altCfg.mode === v ? ' selected' : ''}>${t}</option>`).join('')}</select>
-    <input class="field" id="altKey" type="password" autocomplete="off" spellcheck="false" placeholder="Finnhub API key" value="${esc(altCfg.key)}"></div></div>`;
+    <input class="field" id="altKey" type="password" autocomplete="off" spellcheck="false" placeholder="Own Finnhub key (optional)" value="${esc(altCfg.key)}"></div></div>`;
 }
 function paintAltStat() {
   const el = $('altStat'); if (!el) return;
@@ -1709,7 +1716,7 @@ function initAltSettings() {
   const t = setInterval(() => $('altStat') ? paintAltStat() : clearInterval(t), 2000);
   $('altMode').addEventListener('change', e => { altCfg.mode = e.target.value; altSave(); altSync(); paintAltStat(); for (const s of Object.keys(raw)) if (!s.startsWith('BOATS:')) onQuote(s, {}); });
   $('altKey').addEventListener('change', e => {
-    altCfg.key = e.target.value.trim(); altSave();
+    altCfg.key = e.target.value.trim(); altSave(); fhNoKey = false;
     if (fhWs) { fhWs.onclose = null; fhWs.close(); fhWs = null; }
     for (const s of Object.keys(alt)) if (alt[s].src === 'finnhub') delete alt[s];
     altSync(); paintAltStat();

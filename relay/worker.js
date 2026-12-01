@@ -444,8 +444,28 @@ export default {
       return new Response(await up.text(), { status: up.status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=120' } });
     }
 
+    // Official feed (Finnhub) with the key kept here as the worker secret FINNHUB_KEY, so devices need no key of their own.
+    // GET /finnhub/quote?symbol=AAPL → Finnhub /quote; websocket /finnhub/ws → Finnhub's trade stream, piped by the runtime
+    // like the TradingView socket below. 503 when the secret isn't set (the page then shows "relay has no key").
+    if (url.pathname === '/finnhub/quote' || url.pathname === '/finnhub/ws') {
+      if (!allowed(origin, env)) return new Response('forbidden', { status: 403 });
+      const cors = { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' };
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+      const key = env.FINNHUB_KEY;
+      if (!key) return new Response(JSON.stringify({ error: 'FINNHUB_KEY not set' }), { status: 503, headers: { ...cors, 'Content-Type': 'application/json' } });
+      if (url.pathname === '/finnhub/ws') {
+        if (request.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426, headers: cors });
+        const up = await fetch('https://ws.finnhub.io/?token=' + encodeURIComponent(key), { headers: { Upgrade: 'websocket' } });
+        return up.webSocket ? up : new Response('upstream refused: ' + up.status, { status: 502 });
+      }
+      const sym = (url.searchParams.get('symbol') || '').toUpperCase();
+      if (!/^[A-Z][A-Z.]{0,9}$/.test(sym)) return new Response('bad symbol', { status: 400, headers: cors });
+      const up = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(key)}`);
+      return new Response(await up.text(), { status: up.status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=15' } });
+    }
+
     if (request.headers.get('Upgrade') !== 'websocket') {
-      return new Response('tv-watchlist relay: websocket endpoint, GET /search?text=, GET/PUT /state/<code>, websocket /sync/<code>, GET/POST /log/<code>, GET/PUT /analysis/<code>, GET /news?symbol=, GET /news/story?id=', { status: 200 });
+      return new Response('tv-watchlist relay: websocket endpoint, GET /search?text=, GET/PUT /state/<code>, websocket /sync/<code>, GET/POST /log/<code>, GET/PUT /analysis/<code>, GET /news?symbol=, GET /news/story?id=, GET /finnhub/quote?symbol=, websocket /finnhub/ws', { status: 200 });
     }
     if (!allowed(origin, env)) return new Response('forbidden', { status: 403 });
 
