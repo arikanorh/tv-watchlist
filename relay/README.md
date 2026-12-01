@@ -28,6 +28,10 @@ Add any new page origin to `ALLOWED_ORIGINS` in `worker.js`.
 
 - `GET /analysis/<code>` → `{ [sym]: { t, tone: 'pos'|'neg'|'neu', text, earn? } }`; `PUT /analysis/<code>` `{ items: { [sym]: { tone, text, earn? } }, drop?: [sym] }` merges (allowed Origin only). `earn` = `{ rt, tone, text }`, the analysis of the latest earnings report (`rt` = report time, unix s; text ≤ 800 chars): kept when an item comes without it, replaced when given, removed with `earn: null`. Stored in the code's SyncRoom; written daily by the cloud routine.
 
+## Official price fallback (optional)
+
+Set `npx wrangler secret put FINNHUB_KEY` (a free key from finnhub.io) and the alert check fills US stocks the TradingView quote session didn't price during the regular session from Finnhub's REST `/quote` (real-time, at most 20 symbols a check), before falling back to the delayed scanner. Without the secret nothing changes.
+
 ## Web Push
 
 `GET /push/<code>` → `{ key }` (the room's VAPID public key, generated on first use and kept in the room), `POST /push/<code>`

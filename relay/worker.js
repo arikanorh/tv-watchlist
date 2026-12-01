@@ -139,6 +139,23 @@ async function scanPrices(syms) {
   }
   return out;
 }
+// Official fallback for US stocks in the regular session (Finnhub REST /quote, real-time last trade; free key, 60 calls a
+// minute) — fills the symbols the TradingView quote session didn't price, before the delayed scanner is tried. Needs the
+// worker secret FINNHUB_KEY (`npx wrangler secret put FINNHUB_KEY`); without it nothing changes. At most 20 symbols a check.
+async function finnhubPrices(syms, key) {
+  if (!key || usPhase() !== 'open') return {};
+  const nowS = Date.now() / 1000, open = nowS - ((etMin() - 570 + 1440) % 1440) * 60 - 90, out = {};
+  const want = syms.filter(s => { const [ex, t] = s.split(':'); return US_EX.has(ex) && /^[A-Z][A-Z.]{0,9}$/.test(t || ''); }).slice(0, 20);
+  await Promise.all(want.map(async s => {
+    try {
+      const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(s.split(':')[1])}&token=${encodeURIComponent(key)}`);
+      if (!r.ok) return;
+      const q = await r.json();
+      if (q?.c && q.t >= open && q.pc) { out[s] = q.c; dayChg[s] = (q.c - q.pc) / q.pc * 100; }   // a trade from this session only
+    } catch (_) {}
+  }));
+  return out;
+}
 // Notification text: the client's noteText (index.html), kept in step — iOS cuts titles short, numbers go in the body.
 function pushText(e) {
   const s = short(e.sym), n = v => String(fmtPrice(+v)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
@@ -375,7 +392,13 @@ export class SyncRoom extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
     const bucket = alertBucket(); if (bucket === (await this.ctx.storage.get('checkBucket'))) return;   // once a minute
     await this.ctx.storage.put('checkBucket', bucket);
-    const prices = async list => { try { const p = await livePrices(list); if (p && Object.keys(p).length) return p; } catch (_) {} try { return await scanPrices(list); } catch (_) { return null; } };
+    const prices = async list => {
+      let p = null; try { p = await livePrices(list); } catch (_) {}
+      const miss = list.filter(s => p?.[s] == null);
+      if (miss.length && this.env.FINNHUB_KEY) { try { p = { ...(await finnhubPrices(miss, this.env.FINNHUB_KEY)), ...(p || {}) }; } catch (_) {} }
+      if (p && Object.keys(p).length) return p;
+      try { return await scanPrices(list); } catch (_) { return null; }
+    };
     const p1 = await prices(syms); if (!p1) return;
     // alerts / points now, and which follow lines are crossed
     let d = await this.ctx.storage.get('doc'); if (!d) return;
