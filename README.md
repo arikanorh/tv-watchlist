@@ -64,9 +64,11 @@ Nothing depends on a TradingView login. The one logged-in trick (reading the use
 - **Stalled sockets**: the quote socket can keep answering heartbeats while delivering no data; a 30 s "no `qsd`" watchdog reconnects.
 - **Free widget refusals**: BIST and bare index symbols (`NASDAQ:NDX`, `SP:SPX`, `INDEX:*`, `TVC:VIX`) show "only available on TradingView" in the free embed. Some have a chartable alias (`TVC:US10Y` → `PYTH:US10Y`, `TVC:VIX` → `CAPITALCOM:VIX`); the rest use engine 2.
 - **Widget blank when hidden**: a widget created while its container has no size stays blank forever; the app remounts it when the pane first becomes visible.
-- **Sync conflicts**: last edit wins by timestamp; the worker answers 409 with its copy to an older PUT, the client merges by adopting it. Unknown fields are preserved by the worker so old and new app versions can share a code.
+- **Sync conflicts**: every PUT carries the version it was based on; when another device wrote since, the worker answers 409 with its copy and the client merges three ways (`syncMerge` in `core.js`: per list symbol adds / removals, per alert line, notes by key) and pushes the merge. Unknown fields are preserved by the worker so old and new app versions can share a code.
 - **iOS PWA quirks**: the standalone web view sometimes stops short of the screen bottom (`fitStandalone`), the document shifts after keyboard use (`unshift`), and bottom sheets must dodge the keyboard (`--kb`).
 
 ## Running it
 
-Any static server works: `python3 -m http.server 8787` in the repo and open http://localhost:8787/. On localhost the websockets go direct; elsewhere set `RELAY_WS` to your deployed worker. The worker deploys from GitHub Actions on changes under `relay/` (needs the `CLOUDFLARE_API_TOKEN` secret). `APP_VERSION` in `index.html` is bumped on every push; the page reloads itself when the live version changes.
+Any static server works: `python3 -m http.server 8787` in the repo and open http://localhost:8787/. On localhost the websockets go direct; elsewhere set `RELAY_WS` to your deployed worker. The worker deploys from GitHub Actions on changes under `relay/` or to `core.js` (needs the `CLOUDFLARE_API_TOKEN` secret). `APP_VERSION` in `index.html` is bumped on every push, together with the `core.js?v=` script tag; the page reloads itself when the live version changes.
+
+`core.js` holds the logic the page and the relay share — alert / buy / sell / follow firing, notification text, the US session phase, price formatting and the three-way sync merge — so both fire and word alerts the same way. Tests: `node --test` (Node 20+, no dependencies; also run on every push by `.github/workflows/test.yml`).

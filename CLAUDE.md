@@ -12,12 +12,14 @@ Where to read more:
 | Path | Role |
 |---|---|
 | `README.md` | Feature overview, the five TradingView data channels with "if it breaks" notes, tricks worth knowing. Keep it current when a channel or trick changes. |
-| `index.html` | The whole app: CSS, markup, JS (~4300 lines). Only deliverable. |
+| `index.html` | The whole app: CSS, markup, JS (~4200 lines). Main deliverable. |
+| `core.js` | Logic shared by the page and the relay, one copy: alert / point / follow firing, `noteText`, `usPhase`, `fmtPrice`, the three-way `syncMerge`. Pure; the page loads `core.js?v=<APP_VERSION>` (global `TVCore`), the worker imports it. |
+| `test/` | `node --test`, no dependencies (alerts, merge, wiring). Run by `.github/workflows/test.yml`. |
 | `sw.js` | Service worker: instant start from cache (see Versioning). |
 | `manifest.webmanifest`, `icons/` | PWA (iOS home screen, standalone) and favicons (`icon-32`, `icon-192`). `background_color` = dock color. |
 | `relay/worker.js` | Cloudflare Worker: relays the TradingView quote websocket for non-localhost origins, proxies `/search`, keeps synced lists in a `SyncRoom` Durable Object per code (`/state/<code>` REST, `/sync/<code>` websocket push; legacy KV `tv-watchlist-sync` is read once), Web Push per code (`/push/<code>`) with a server-side alert check while no device is connected. |
 | `relay/wrangler.toml`, `relay/README.md` | Worker config + deploy notes. |
-| `.github/workflows/deploy-relay.yml` | Deploys the worker on push to `main` when `relay/**` changes (secret `CLOUDFLARE_API_TOKEN`); creates and binds the sync KV namespace. |
+| `.github/workflows/deploy-relay.yml` | Deploys the worker on push to `main` when `relay/**` or `core.js` changes (secret `CLOUDFLARE_API_TOKEN`); creates and binds the sync KV namespace. |
 | `docs/ARCHITECTURE.md` | Detailed architecture reference (moved out of this file). |
 | `DATA-SOURCES.md` | Reverse-engineered TradingView endpoints and their quirks. |
 | `reference/` | Git-ignored. Field catalog dump and the user's real TradingView watchlist snapshot. |
@@ -32,9 +34,9 @@ Details for every point below are in `docs/ARCHITECTURE.md`.
 - **Charts**: the TradingView widget (symbol / interval via the iframe postMessage API, never a reload) and our own Lightweight Charts chart on TradingView's chart websocket. The own chart is the default and the only one with rays, alerts, follow alerts, RSI, measure and long press.
 - **Quotes**: quote websocket (direct on localhost, through the relay elsewhere) with BOATS twins overnight, scanner poll as the fallback. `renderQuotes()` patches cells in place.
 - **Official feed** (optional, per device): Finnhub (US stocks, regular session) and Binance's public stream (`BINANCE:` pairs) behind `onQuote` (`altApply`), as Fallback where TradingView is down / delayed / stale, or Prefer. Relay fills unpriced US stocks from Finnhub with the `FINNHUB_KEY` secret. Details in docs/ARCHITECTURE.md.
-- **Alerts**: lines in `state.lines` (alert / buy / sell / follow pairs). With a sync code the relay's `SyncRoom` alarm is the single source that fires and pushes; without one the device checks once a minute. `noteText` (page) and `pushText` (relay) must stay identical.
-- **Sync**: one `SyncRoom` Durable Object per code; every PUT carries `base`, a 409 triggers the three-way `syncMerge`. Lists, flags, sort, lines, seen, pins and the notification log sync; view, symbol, interval and chart options stay per device.
-- **Versioning**: bump `APP_VERSION` on every push to `main`; deployed pages reload themselves when the live version differs, and `sw.js` serves the shell from cache.
+- **Alerts**: lines in `state.lines` (alert / buy / sell / follow pairs). With a sync code the relay's `SyncRoom` alarm is the single source that fires and pushes; without one the device checks once a minute. Firing and note text (`noteText`, the relay's `pushText`) live once in `core.js`.
+- **Sync**: one `SyncRoom` Durable Object per code; every PUT carries `base`, a 409 triggers the three-way `syncMerge` (`core.js`). Lists, flags, sort, lines, seen, pins and the notification log sync; view, symbol, interval and chart options stay per device.
+- **Versioning**: bump `APP_VERSION` and the `core.js?v=` script tag together on every push to `main` (a test checks it); deployed pages reload themselves when the live version differs, and `sw.js` serves the shell from cache.
 - **Client log**: `clog()` posts to the sync room; read it with `curl https://tv-watchlist-relay.tv-watchlist.workers.dev/log/<CODE>`. A daily cloud routine digests code A1234's log (details in ARCHITECTURE).
 
 ## Vocabulary
@@ -50,7 +52,7 @@ The owner calls a watchlist's aggregate move **sentiment**: *sentiment yüzdesi*
 
 ## Constraints and decisions
 
-- Single file, no framework, no backend, no build step.
+- One page plus `core.js` (logic shared with the relay), no framework, no backend, no build step. Change alert / follow / note-text / merge logic in `core.js` only, with a test (`node --test`).
 - Mobile first; information at the top, interaction at the bottom.
 - Nothing may depend on the user's logged-in TradingView account. Only on an explicit "listeleri güncelle" request: read `GET /api/v1/symbols_list/custom/` from a TradingView tab the user opened, snapshot to `reference/`, update `seed()`.
 - The chart widget is official; the websocket, scanner, symbol search and iframe postMessage API are reverse-engineered and may break without notice. Keep the polling fallback working.

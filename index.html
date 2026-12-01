@@ -907,8 +907,11 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script src="https://s3.tradingview.com/tv.js"></script>
+<script src="core.js?v=19.3"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.3';  // bump on every push to main
+const APP_VERSION = '19.3';  // bump on every push to main (and core.js?v= above)
+// Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
+const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
 const INTERVALS = [['1m', '1'], ['5m', '5'], ['15m', '15'], ['30m', '30'], ['1h', '60'], ['4h', '240'], ['1D', 'D'], ['1W', 'W']];
 const intervalLabel = v => INTERVALS.find(x => x[1] === v)?.[0] || (/^\d+$/.test(v) ? (+v < 60 ? v + 'm' : (+v / 60) + 'h') : v);
@@ -916,7 +919,6 @@ const uid = () => Math.random().toString(36).slice(2, 9);
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const isPhone = () => window.innerWidth < 768;
-const short = sym => sym.includes(':') ? sym.split(':')[1] : sym;
 
 // ================= State =================
 function seed() {
@@ -1039,68 +1041,9 @@ const syncJson = () => JSON.stringify(syncDoc());
 // ---- three-way merge ----
 const SYNC_BASE_KEY = 'tvwl.syncBase.v1';
 let syncBase = (() => { try { return JSON.parse(localStorage.getItem(SYNC_BASE_KEY)); } catch (_) { return null; } })();   // { code, updatedAt, doc }
-const stableJson = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(y => [y, x[y]])) : x);
-const sameJ = (a, b) => stableJson(a ?? null) === stableJson(b ?? null);
-const docPart = d => ({ lists: d.lists, flags: d.flags || {}, sort: d.sort ?? null, lines: d.lines || {}, seen: d.seen || {}, pins: d.pins ?? null, notifLog: d.notifLog || [] });
 function setSyncBase(doc, updatedAt) { syncBase = { code: state.sync?.code, updatedAt, doc: JSON.parse(JSON.stringify(docPart(doc))) };   /* a copy: state shares arrays with docs and edits them in place */ try { localStorage.setItem(SYNC_BASE_KEY, JSON.stringify(syncBase)); } catch (_) {} }
 const baseOk = () => syncBase && syncBase.code === state.sync?.code;
 const localDirty = () => !baseOk() || !sameJ(syncDoc(), syncBase.doc);
-// one value: whichever side changed it; both → `tie(l, r)`
-const m3 = (b, l, r, tie = (l, r) => l) => sameJ(l, b) ? r : sameJ(r, b) || sameJ(l, r) ? l : tie(l, r);
-// objects key by key (flags, seen, lines per symbol); a key gone on one side and untouched on the other is gone
-function m3obj(b = {}, l = {}, r = {}, tie) {
-  const out = {};
-  for (const k of new Set([...Object.keys(b), ...Object.keys(l), ...Object.keys(r)])) { const v = m3(b[k], l[k], r[k], tie); if (v !== undefined && v !== null) out[k] = v; }
-  return out;
-}
-// arrays of items with an id: added on either side kept, removed on either side dropped, changed on both → tie; order: remote's, local additions after
-function m3ids(b = [], l = [], r = [], id, tie) {
-  const B = new Map(b.map(x => [id(x), x])), L = new Map(l.map(x => [id(x), x])), R = new Map(r.map(x => [id(x), x])), out = [];
-  for (const k of [...R.keys(), ...[...L.keys()].filter(k => !R.has(k))]) {
-    const v = m3(B.get(k), L.get(k), R.get(k), (lx, rx) => !lx || !rx ? lx || rx : tie(lx, rx));   // gone on one side, changed on the other: keep it
-    if (v !== undefined) out.push(v);
-  }
-  return out;
-}
-// a list edited on both sides: symbols added / removed per side; groups by name (remote's layout, local new groups after)
-function mergeList(b, l, r) {
-  if (!b) return l;   // can't tell (same new id on both): keep local
-  const out = { ...r, name: m3(b.name, l.name, r.name), summary: m3(b.summary, l.summary, r.summary) };
-  const syms = x => new Set(x.groups.flatMap(g => g.symbols)), bs = syms(b), ls = syms(l), rs = syms(r);
-  const gone = new Set([...bs].filter(x => !ls.has(x) || !rs.has(x)));
-  const groups = (sameJ(l.groups.map(g => g.name), b.groups.map(g => g.name)) ? r : l).groups.map(g => ({ name: g.name, symbols: [] }));
-  const order = (sameJ(l.groups, b.groups) ? r : l).groups;   // whose arrangement to start from
-  const placed = new Set();
-  const put = (gname, sym, gi) => { if (gone.has(sym) || placed.has(sym)) return; const g = groups.find(x => x.name === gname) || groups[Math.min(gi, groups.length - 1)]; if (g) { g.symbols.push(sym); placed.add(sym); } };
-  order.forEach((g, gi) => g.symbols.forEach(sym => put(g.name, sym, gi)));
-  for (const side of [l, r]) side.groups.forEach((g, gi) => g.symbols.forEach(sym => { if (!bs.has(sym)) put(g.name, sym, gi); }));   // new on either side
-  out.groups = groups;
-  return out;
-}
-function mergeLines(b = {}, l = {}, r = {}, tie) {   // per symbol, then per line id
-  const out = {};
-  for (const sym of new Set([...Object.keys(b), ...Object.keys(l), ...Object.keys(r)])) {
-    const v = m3(b[sym], l[sym], r[sym], (L, R) => m3ids(b[sym] || [], L || [], R || [], x => x.id, tie));
-    if (v && v.length) out[sym] = v;
-  }
-  return out;
-}
-function syncMerge(b, l, r) {
-  const lineTie = (lx, rx) => lx.hit && !rx.hit ? lx : rx;   // a line changed on both: the remote copy, unless only ours fired
-  const notes = new Map();
-  for (const e of [...(r.notifLog || []), ...(l.notifLog || [])]) { const o = notes.get(e.key); notes.set(e.key, o ? { ...o, ...(e.ack || o.ack ? { ack: e.ack || o.ack } : {}) } : e); }
-  const bNotes = new Set((b.notifLog || []).map(e => e.key)), lNotes = new Set((l.notifLog || []).map(e => e.key)), rNotes = new Set((r.notifLog || []).map(e => e.key));
-  for (const k of bNotes) if (!lNotes.has(k) || !rNotes.has(k)) notes.delete(k);   // cleared on one side
-  return {
-    lists: m3(b.lists, l.lists, r.lists, (L, R) => m3ids(b.lists, L, R, x => x.id, (lx, rx) => mergeList(b.lists.find(x => x.id === lx.id), lx, rx))),
-    flags: m3obj(b.flags, l.flags, r.flags),
-    seen: m3obj(b.seen, l.seen, r.seen),
-    sort: m3(b.sort, l.sort, r.sort),
-    pins: m3(b.pins, l.pins, r.pins),
-    lines: mergeLines(b.lines, l.lines, r.lines, lineTie),
-    notifLog: [...notes.values()].sort((a, c) => (c.t || 0) - (a.t || 0)).slice(0, 100),
-  };
-}
 // A copy from the room (websocket, pull or a 409): adopt it, push ours, or merge both and push the merge.
 function syncMergeIn(remote) {
   if (!remote || !Array.isArray(remote.lists)) return;
@@ -1302,36 +1245,15 @@ function setPins(list) { state.pins = list; save(); renderPins(); wsSync(); }
 const allSymbols = () => [...new Set([...state.lists.flatMap(flatSymbols), ...pinList(), ...Object.keys(state.lines || {}).filter(s => state.lines[s].some(l => l.k))])];   // + symbols with alerts
 
 // ================= Formatting =================
-const NF2 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-// Prices: 2 decimals from 1 up; market-cap style T/B above a billion; four significant digits below 1 (0.0005436, 0.03020).
-function fmtPrice(p) {
-  if (p == null || isNaN(p)) return '';
-  const a = Math.abs(p);
-  if (a >= 1e12) return (p / 1e12).toFixed(2) + 'T';
-  if (a >= 1e9) return (p / 1e9).toFixed(2) + 'B';
-  if (a >= 1 || a === 0) return NF2.format(p);
-  return p.toFixed(Math.min(10, 3 - Math.floor(Math.log10(a))));
-}
 const pct = v => v == null ? '' : (v > 0 ? '+' : '') + v.toFixed(2) + '%';
 const dir = v => v > 0 ? 'up' : v < 0 ? 'down' : '';
 
 // ================= Sessions (New York) =================
-const nyParts = () => {
-  const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour12: false, weekday: 'short', hour: '2-digit', minute: '2-digit' }).formatToParts(new Date());
-  const g = t => p.find(x => x.type === t).value;
-  return { wd: g('weekday'), m: (+g('hour') % 24) * 60 + +g('minute') };
-};
 // Regular session Mon–Fri 09:30–16:00: the Ext column is hidden then.
 function isRegularSession() { const { wd, m } = nyParts(); return !['Sat', 'Sun'].includes(wd) && m >= 570 && m < 960; }
 // pre 04:00–09:30, open 09:30–16:00, post 16:00–20:00, overnight 20:00–04:00 (Sun 20:00 → Fri 20:00), closed otherwise.
-function sessionPhase() {
-  const { wd, m } = nyParts();
-  if (wd === 'Sat' || (wd === 'Sun' && m < 1200) || (wd === 'Fri' && m >= 1200)) return ['closed', 'Closed'];
-  if (m < 240 || m >= 1200) return ['night', 'Overnight'];
-  if (m < 570) return ['pre', 'Pre-market'];
-  if (m < 960) return ['open', 'Market open'];
-  return ['post', 'Post-market'];
-}
+const PHASE_LABEL = { closed: 'Closed', night: 'Overnight', pre: 'Pre-market', open: 'Market open', post: 'Post-market' };
+function sessionPhase() { const p = TVCore.usPhase(); return [p, PHASE_LABEL[p]]; }
 let regular = isRegularSession(), lastPhase = null;
 function renderSession() {
   const [cls, label] = sessionPhase();
@@ -2619,10 +2541,7 @@ const ALERT_TAG = { buy: 'B', sell: 'S', follow: '<svg viewBox="0 0 24 24" fill=
 const livePrice = sym => { const q = quotes[sym]; return q ? (!regular && q.ep != null ? q.ep : q.p) : null; };
 const nowBarTime = () => Math.floor(Date.now() / 1000) - new Date().getTimezoneOffset() * 60;   // bar times are local-shifted
 function armRay(sym, ln) {
-  delete ln.hit; delete ln.ack; delete ln.at;
-  if (!ln.k) { delete ln.d; return; }
-  const p = livePrice(sym) ?? (own.want?.sym === sym ? own.last?.close : null);
-  ln.d = p == null || p <= ln.p ? 1 : -1;
+  TVCore.armLine(ln, livePrice(sym) ?? (own.want?.sym === sym ? own.last?.close : null));
 }
 const alertSyms = () => Object.keys(state.lines || {}).filter(s => state.lines[s].some(l => l.k));
 function alertsChanged() { wsSync(); updatePoints(); patchRows(false); renderNotes(); if (drawer.open && !drawer.editing) paintDrawer(); }
@@ -2630,46 +2549,25 @@ function alertsChanged() { wsSync(); updatePoints(); patchRows(false); renderNot
 // A pair of lines (k: 'follow', same group g, step s): one step below and one above a centre. Whichever is crossed fires a
 // note and the pair re-centres on that level — stepping on while the price is already past further levels — so it keeps
 // following the price: VIX 20 ±0.5 → 19.50 / 20.50; crossing 19.50 → 19.00 / 20.00. Never goes passive.
-const fmtStep = v => String(+(+v).toPrecision(6));   // 0.5, not 0.5000
 const rayFlash = new Map();   // ray id → until (ms): a follow pair that just moved
-const followPair = (sym, g) => symRays(sym).filter(l => l.k === 'follow' && l.g === g).sort((a, b) => a.p - b.p);
-const niceStep = v => { const e = 10 ** Math.floor(Math.log10(v)), m = v / e; return +((m < 1.5 ? 1 : m < 2.2 ? 2 : m < 3.5 ? 2.5 : m < 7.5 ? 5 : 10) * e).toPrecision(6); };
+const followPair = (sym, g) => TVCore.followPair(symRays(sym), g);
 function addFollow(sym, center, step) {
   const g = Date.now().toString(36), t = own.want?.sym === sym && own.data?.length ? own.data[own.data.length - 1].time : nowBarTime();
   const lo = { id: g + 'l', g, s: step, k: 'follow', t, p: +(center - step).toPrecision(10), d: -1 }, hi = { id: g + 'h', g, s: step, k: 'follow', t, p: +(center + step).toPrecision(10), d: 1 };
   setRays(sym, [...symRays(sym).filter(x => x.k !== 'follow'), lo, hi]); askNotify();   /* one follow pair per symbol: a new one replaces the old */
 }
-/* One follow pair per symbol (since v16.7): keep the newest group (ids are base-36 creation times), drop the rest. */
-function oneFollow(lines) {
-  for (const sym of Object.keys(lines)) {
-    const L = lines[sym]; if (!Array.isArray(L)) continue;
-    const gs = [...new Set(L.filter(x => x.k === 'follow').map(x => x.g))]; if (gs.length < 2) continue;
-    const keep = gs.sort((a, b) => b.length - a.length || (a < b ? 1 : -1))[0];
-    lines[sym] = L.filter(x => x.k !== 'follow' || x.g === keep);
-  }
-}
+// The % change that goes with the alert price (livePrice): day change in the regular session, extended change outside.
+const alertChg = sym => { const q = quotes[sym]; return q ? ((!regular && q.e != null ? q.e : q.c) ?? 0) : null; };
+const alertCtx = () => ({ now: Date.now(), chg: alertChg });
+// Move the crossed follow pair (core.js: re-centre, note or keep the quiet trigger); the lines flash briefly on the chart.
 function followFire(sym, ln, p) {
-  const s = ln.s, lvl = ln.p, up0 = ln.d > 0; let c = lvl;
-  if (up0) while (p >= c + s) c += s; else while (p <= c - s) c -= s;
-  // only the price moves — the lines keep their start bar (t) — and they flash briefly on the chart
-  for (const x of followPair(sym, ln.g)) { const up = x === ln ? up0 : x.p > lvl; x.p = +(up ? c + s : c - s).toPrecision(10); x.d = up ? 1 : -1; rayFlash.set(x.id, Date.now() + 2500); }
+  const { pair } = TVCore.followFire(state, sym, ln, p, alertCtx());
+  for (const x of pair) rayFlash.set(x.id, Date.now() + 2500);
   setTimeout(ownRays, 2600);
-  const pair = followPair(sym, ln.g), trig = { lvl, dir: up0 ? 1 : -1, px: p, c };
-  if (+ln.n && Date.now() - (ln.na || 0) < ln.n * 60000) { for (const x of pair) x.nt = trig; return; }   /* quiet period: keep the latest trigger */
-  followNote(sym, pair, s, trig);
-}
-/* One follow note (dedupe across devices: same pair, same level, same minute); starts the pair's notify period. */
-function followNote(sym, pair, s, { lvl, dir, px, c }) {
-  const now = Date.now(), a = pair[0]; for (const x of pair) { x.na = now; delete x.nt; }
-  logNote({ key: `f:${sym}:${a.g}:${Math.round(c / s)}:${Math.floor(now / 60000)}`, t: now, sym, kind: 'follow', note: true, dir, lvl, px, ...(quotes[sym] ? { chg: +((!regular && quotes[sym].e != null ? quotes[sym].e : quotes[sym].c) ?? 0).toFixed(2) } : {}), lo: +(c - s).toPrecision(10), hi: +(c + s).toPrecision(10), ...(a.snd ? { snd: a.snd } : {}),
-    msg: `Follow ±${fmtStep(s)}: crossed ${dir > 0 ? 'above' : 'below'} ${fmtPrice(lvl)}`, sub: `at ${fmtPrice(px)} · now ${fmtPrice(c - s)} / ${fmtPrice(c + s)}` });
 }
 // Notification history (state.notifLog, synced, newest first, 100 kept): every note once — fired alerts, reached points,
 // follow alerts, earnings results. Plain text only (it comes back through sync). Follow notes live only here (`note`, `ack`).
-function logNote(e) {
-  const L = state.notifLog || []; if (L.some(x => x.key === e.key)) return false;
-  state.notifLog = [{ ...e, msg: String(e.msg).slice(0, 140), sub: String(e.sub || '').slice(0, 160) }, ...L].slice(0, 100); return true;
-}
+const logNote = e => TVCore.logNote(state, e);
 // All alerts in one place (bell at the top right; dock on phones), one compact row each: ticker (opens the chart), kind,
 // level (click to edit in place), distance from the price, sound, re-arm (fired ones), remove. "Triggered" first, then
 // "Active" by distance. Sounds: `snd` on the line (a follow pair shares one), else the default for its kind (Settings).
@@ -2780,7 +2678,6 @@ function drawerTick() {
    but a move within `n` minutes of its last note (`na`) stays quiet and is remembered (`nt` = {lvl, dir, px, c}); when the
    period is over, that latest trigger is sent as one note. */
 const NOTIFY_EVERY = [[0, 'Every move'], [1, '1 min'], [5, '5 min'], [10, '10 min'], [30, '30 min'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [480, '8 hours'], [1440, '1 day']];
-const alertBucket = () => Math.floor(Date.now() / 60000);
 let alertBucketDone = null;
 /* Follow debounce: a crossed pair waits 5 s and then fires once on the price at that moment — several steps at once, the
    other side if it jumped there, and the crossed line even when the price is back inside (re-centred on that level). */
@@ -2790,7 +2687,7 @@ function followDebounce(sym, g, id) {
   followWait.set(k, setTimeout(() => {
     followWait.delete(k);
     const p = livePrice(sym), pair = followPair(sym, g); if (p == null || !pair.length) return;
-    const ln = pair.find(x => x.d && !x.hit && (x.d > 0 ? p >= x.p : p <= x.p)) || pair.find(x => x.id === id);   /* back inside: still the crossed line */
+    const ln = pair.find(x => x.d && !x.hit && TVCore.crossed(x, p)) || pair.find(x => x.id === id);   /* back inside: still the crossed line */
     if (!ln) return;
     followFire(sym, ln, p); clog('info', 'follow fired', { sym, p: ln.p, at: p }); save(); ownRays(); alertsChanged();
   }, FOLLOW_WAIT));
@@ -2805,16 +2702,14 @@ function checkAlerts() {
   if (state.sync?.code) return;
   if (alertsHeld()) return;   // not before this device has the room's latest copy
   const bucket = alertBucket(); if (bucket === alertBucketDone) return; alertBucketDone = bucket;
-  let fired = 0;
-  for (const sym of alertSyms()) for (const g of new Set(state.lines[sym].filter(x => x.k === 'follow' && x.nt).map(x => x.g))) {   /* period over: the latest quiet trigger */
-    const pair = followPair(sym, g), a = pair.find(x => x.nt); if (!a || Date.now() - (a.na || 0) < (+a.n || 0) * 60000) continue;
-    const t = a.nt; followNote(sym, pair, a.s, t); fired++; clog('info', 'follow note after quiet period', { sym, lvl: t.lvl });
-  }
+  const ctx = alertCtx(), due = TVCore.followDue(state, ctx);   /* follow pairs whose notify period is over: their latest quiet trigger */
+  for (const e of due) clog('info', 'follow note after quiet period', { sym: e.sym, lvl: e.lvl });
+  let fired = due.length;
   for (const sym of alertSyms()) for (const ln of state.lines[sym]) {
-    if (!ln.k || ln.hit || !ln.d) continue;
-    const p = livePrice(sym); if (p == null || !alertFeedOk(sym)) continue;
-    if (ln.k === 'follow') { if (ln.d > 0 ? p >= ln.p : p <= ln.p) followDebounce(sym, ln.g, ln.id); continue; }
-    if (ln.d > 0 ? p >= ln.p : p <= ln.p) { ln.hit = Date.now(); ln.at = p; fired++; clog('info', 'alert fired', { sym, k: ln.k, p: ln.p, at: p }); }
+    if (!TVCore.armed(ln)) continue;
+    const p = livePrice(sym); if (p == null || !alertFeedOk(sym) || !TVCore.crossed(ln, p)) continue;
+    if (ln.k === 'follow') { followDebounce(sym, ln.g, ln.id); continue; }
+    TVCore.fireLine(state, sym, ln, p, ctx); fired++; clog('info', 'alert fired', { sym, k: ln.k, p: ln.p, at: p });
   }
   if (fired) { save(); ownRays(); alertsChanged(); }
 }
@@ -2960,27 +2855,6 @@ async function sysNotify(title, body, sym, force) {
     const reg = navigator.serviceWorker?.controller && await navigator.serviceWorker.getRegistration();
     if (reg) await reg.showNotification(title, opts); else new Notification(title, opts);
   } catch (e) { clog('warn', 'notify failed', { e: String(e) }); }
-}
-// System notification text (also the relay's pushText): iOS cuts titles short, so the title says what happened in a few
-// words and the body carries the numbers. Entries from v15.5 have them as fields (lvl, px, dir, lo / hi); older ones are parsed.
-//   follow  VIX ▼ below 26.68        Now 26.64 · next 26.18 / 27.18
-//   alert   US10Y ▲ above 4.87       Now 4.87 · alert done
-//   point   NBIS hit buy point 132.96   Now 132.74 · 0.2% below
-//   earn    APP earnings beat        EPS 4.30 vs 4.03 +6.6% · Rev …
-function noteText(e) {
-  const s = short(e.sym), n = v => String(fmtPrice(+v)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-  // One format for every alert: title "<TICKER> above|below|buy|sell <limit>", body "<TICKER> <price> <±day %>"
-  // (VIX above 88 / VIX 88.1 +5.2%); numbers without trailing zeros.
-  const num = v => typeof v === 'number' ? n(v) : String(v).replace(/,/g, '') === '' ? '' : n(+String(v).replace(/,/g, ''));
-  const body = (px, chg) => px == null ? '' : `${s} ${num(px)}${chg != null && isFinite(chg) ? ` ${chg >= 0 ? '+' : '−'}${Math.abs(chg).toFixed(1)}%` : ''}`;
-  if ((e.kind === 'follow' || e.kind === 'alert') && e.lvl != null) return { title: `${s} ${e.dir > 0 ? 'above' : 'below'} ${num(e.lvl)}`, body: body(e.px, e.chg) };
-  if ((e.kind === 'buy' || e.kind === 'sell') && e.lvl != null) return { title: `${s} ${e.kind} ${num(e.lvl)}`, body: body(e.px, e.chg) };
-  const m = /^(?:Follow ±[\d.]+|Alert): crossed (above|below) (\S+)$/.exec(e.msg || '');   // older entries
-  if (m) { const a = /^at (\S+)/.exec(e.sub || ''); return { title: `${s} ${m[1]} ${num(m[2])}`, body: a ? body(a[1]) : '' }; }
-  const pt = /^(Buy|Sell) point reached (\S+)$/.exec(e.msg || '');
-  if (pt) { const a = /^at (\S+)/.exec(e.sub || ''); return { title: `${s} ${pt[1].toLowerCase()} ${num(pt[2])}`, body: a ? body(a[1]) : '' }; }
-  if (/^Earnings /.test(e.msg || '')) return { title: `${s} earnings ${e.msg.slice(9)}`, body: e.sub || '' };
-  return { title: `${s} · ${e.msg}`, body: e.sub || '' };
 }
 // Settings row: state of the permission plus Enable / Test (iOS asks only from a tap, and only in the home-screen app).
 function paintNotify() {
