@@ -130,6 +130,24 @@ async function scanPrices(syms) {
   }
   return out;
 }
+// Official fallback for US stocks in the regular session (Finnhub REST /quote, real-time last trade; free key, 60 calls a
+// minute) — fills the symbols the TradingView quote session didn't price, before the delayed scanner is tried. Needs the
+// worker secret FINNHUB_KEY (`npx wrangler secret put FINNHUB_KEY`); without it nothing changes. At most 20 symbols a check.
+async function finnhubPrices(syms, key) {
+  if (!key || usPhase() !== 'open') return {};
+  const nowS = Date.now() / 1000, open = nowS - ((etMin() - 570 + 1440) % 1440) * 60 - 90, out = {};
+  const want = syms.filter(s => { const [ex, t] = s.split(':'); return US_EX.has(ex) && /^[A-Z][A-Z.]{0,9}$/.test(t || ''); }).slice(0, 20);
+  await Promise.all(want.map(async s => {
+    try {
+      const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(s.split(':')[1])}&token=${encodeURIComponent(key)}`);
+      if (!r.ok) return;
+      const q = await r.json();
+      if (q?.c && q.t >= open && q.pc) { out[s] = q.c; dayChg[s] = (q.c - q.pc) / q.pc * 100; }   // a trade from this session only
+    } catch (_) {}
+  }));
+  return out;
+}
+
 // One Durable Object per sync code (`SyncRoom`): it stores that code's lists and holds the websockets of the devices
 // using the code, so a save on one device reaches the others at once.
 //   GET  /state/<code>                → { updatedAt, lists } or 404
@@ -302,7 +320,13 @@ export class SyncRoom extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
     const bucket = alertBucket(); if (bucket === (await this.ctx.storage.get('checkBucket'))) return;   // once a minute
     await this.ctx.storage.put('checkBucket', bucket);
-    const prices = async list => { try { const p = await livePrices(list); if (p && Object.keys(p).length) return p; } catch (_) {} try { return await scanPrices(list); } catch (_) { return null; } };
+    const prices = async list => {
+      let p = null; try { p = await livePrices(list); } catch (_) {}
+      const miss = list.filter(s => p?.[s] == null);
+      if (miss.length && this.env.FINNHUB_KEY) { try { p = { ...(await finnhubPrices(miss, this.env.FINNHUB_KEY)), ...(p || {}) }; } catch (_) {} }
+      if (p && Object.keys(p).length) return p;
+      try { return await scanPrices(list); } catch (_) { return null; }
+    };
     const p1 = await prices(syms); if (!p1) return;
     // alerts / points now, and which follow lines are crossed
     let d = await this.ctx.storage.get('doc'); if (!d) return;
@@ -420,8 +444,28 @@ export default {
       return new Response(await up.text(), { status: up.status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=120' } });
     }
 
+    // Official feed (Finnhub) with the key kept here as the worker secret FINNHUB_KEY, so devices need no key of their own.
+    // GET /finnhub/quote?symbol=AAPL → Finnhub /quote; websocket /finnhub/ws → Finnhub's trade stream, piped by the runtime
+    // like the TradingView socket below. 503 when the secret isn't set (the page then shows "relay has no key").
+    if (url.pathname === '/finnhub/quote' || url.pathname === '/finnhub/ws') {
+      if (!allowed(origin, env)) return new Response('forbidden', { status: 403 });
+      const cors = { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' };
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+      const key = env.FINNHUB_KEY;
+      if (!key) return new Response(JSON.stringify({ error: 'FINNHUB_KEY not set' }), { status: 503, headers: { ...cors, 'Content-Type': 'application/json' } });
+      if (url.pathname === '/finnhub/ws') {
+        if (request.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426, headers: cors });
+        const up = await fetch('https://ws.finnhub.io/?token=' + encodeURIComponent(key), { headers: { Upgrade: 'websocket' } });
+        return up.webSocket ? up : new Response('upstream refused: ' + up.status, { status: 502 });
+      }
+      const sym = (url.searchParams.get('symbol') || '').toUpperCase();
+      if (!/^[A-Z][A-Z.]{0,9}$/.test(sym)) return new Response('bad symbol', { status: 400, headers: cors });
+      const up = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(key)}`);
+      return new Response(await up.text(), { status: up.status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=15' } });
+    }
+
     if (request.headers.get('Upgrade') !== 'websocket') {
-      return new Response('tv-watchlist relay: websocket endpoint, GET /search?text=, GET/PUT /state/<code>, websocket /sync/<code>, GET/POST /log/<code>, GET/PUT /analysis/<code>, GET /news?symbol=, GET /news/story?id=', { status: 200 });
+      return new Response('tv-watchlist relay: websocket endpoint, GET /search?text=, GET/PUT /state/<code>, websocket /sync/<code>, GET/POST /log/<code>, GET/PUT /analysis/<code>, GET /news?symbol=, GET /news/story?id=, GET /finnhub/quote?symbol=, websocket /finnhub/ws', { status: 200 });
     }
     if (!allowed(origin, env)) return new Response('forbidden', { status: 403 });
 
