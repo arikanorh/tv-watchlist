@@ -360,8 +360,8 @@
   #drBody .ar { cursor: pointer; }   /* a click on an alert row opens its Alerts sheet */
   .alr i.bell.hit { --c: #f7a600; background: none; color: var(--c); animation: ring .9s ease-in-out 4; }
   @keyframes ring { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(16deg); } 75% { transform: rotate(-16deg); } }
-  /* Notes under the top bar: fired alerts, reached buy / sell points, fresh earnings — until dismissed */
-  .notes { position: fixed; z-index: 45; top: calc(var(--safe-t, 0px) + 48px); right: 8px; width: max-content; min-width: 210px; max-width: calc(100% - 16px); display: flex; flex-direction: column; align-items: stretch; gap: 6px; pointer-events: none; }
+  /* Notes: fired alerts, reached buy / sell points, fresh earnings — a minute on screen, or until dismissed. Phones: over the top bar (the pins); desktop: under it, top right of the chart */
+  .notes { position: fixed; z-index: 45; top: calc(var(--safe-t, 0px) + 3px); right: 8px; width: max-content; min-width: 210px; max-width: calc(100% - 16px); display: flex; flex-direction: column; align-items: stretch; gap: 6px; pointer-events: none; }
   .note { --c: #f7a600; pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 7px 6px 7px 10px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); border-left: 4px solid var(--c);
     box-shadow: 0 8px 24px rgba(0, 0, 0, .45); font-size: 13px; animation: noteIn .25s ease-out; }
   .note.buy, .note.beat { --c: var(--up); } .note.sell, .note.miss { --c: var(--down); } .note.earn { --c: var(--pre); } .note.follow { --c: #b06cff; }
@@ -373,8 +373,8 @@
   .note .nt small .up { color: var(--up); } .note .nt small .down { color: var(--down); }
   /* edit + dismiss: a small segmented strip on the right edge, full height of the note */
   .note .nact { flex-shrink: 0; align-self: stretch; display: flex; margin: -7px -6px -7px 0; border-left: 1px solid var(--line); border-radius: 0 9px 9px 0; overflow: hidden; }
-  .note .nact button { width: 24px; display: grid; place-items: center; color: var(--muted); } .note .nact button + button { border-left: 1px solid var(--line); }
-  .note .nact button:hover { background: var(--bg3); color: var(--text); } .note .nact svg { width: 12px; height: 12px; }
+  .note .nact button { width: 28px; display: grid; place-items: center; color: var(--muted); } .note .nact [data-note-x] { width: 42px; color: var(--text); } .note .nact button + button { border-left: 1px solid var(--line); }
+  .note .nact button:hover { background: var(--bg3); color: var(--text); } .note .nact svg { width: 12px; height: 12px; } .note .nact [data-note-x] svg { width: 17px; height: 17px; }
   .notes .nfoot { display: flex; justify-content: flex-end; gap: 6px; }
   .notes .nall { pointer-events: auto; padding: 4px 10px; border-radius: 7px; font-size: 12px; color: var(--muted); background: var(--bg2); border: 1px solid var(--line); }
   @keyframes noteIn { from { opacity: 0; transform: translateY(-6px); } }
@@ -905,7 +905,7 @@
 
 <script src="https://s3.tradingview.com/tv.js"></script>
 <script>
-const APP_VERSION = '18.8';  // bump on every push to main
+const APP_VERSION = '18.9';  // bump on every push to main
 const KEY = 'tvwl.state.v2';
 const INTERVALS = [['1m', '1'], ['5m', '5'], ['15m', '15'], ['30m', '30'], ['1h', '60'], ['4h', '240'], ['1D', 'D'], ['1W', 'W']];
 const intervalLabel = v => INTERVALS.find(x => x[1] === v)?.[0] || (/^\d+$/.test(v) ? (+v < 60 ? v + 'm' : (+v / 60) + 'h') : v);
@@ -2804,7 +2804,11 @@ function paintNotify() {
 }
 // Notes: every fired alert / reached point not yet dismissed, and every fresh earnings result (last 2 days) of a
 // listed symbol not yet dismissed. Derived from state each time; dismissing writes `ack` / `state.seen` (synced).
-const pageStart = Date.now(), notesKnown = new Set();
+// A note dismisses itself after NOTE_MS on screen: counted on this device from when it first showed with the page visible
+// (a return to the page starts the minute again), and never while the mouse is over the notes.
+const pageStart = Date.now(), notesKnown = new Set(), NOTE_MS = 60000, noteSeen = new Map();
+let noteTimer = 0;
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('notes')) { noteSeen.clear(); renderNotes(); } });
 let notesOpen = false;
 function noteItems() {
   const out = [];
@@ -2832,12 +2836,17 @@ const shortWhat = e => { const t = noteText(e).title, s = short(e.sym), rest = t
 const timeAgo = t => { const m = Math.floor((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.floor(m / 60) + ' h ago' : Math.floor(m / 1440) + ' d ago'; };
 function renderNotes() {
   let box = $('notes'); if (!box) { box = document.createElement('div'); box.className = 'notes'; box.id = 'notes'; document.body.appendChild(box); box.addEventListener('click', onNoteClick); }
-  const items = noteItems();
+  let items = noteItems();
   // New ones after the first seconds (not what was waiting when the app opened) ring and, in the background, notify.
   const fresh = items.filter(n => !notesKnown.has(n.key)); fresh.forEach(n => notesKnown.add(n.key));
   // every note goes into the history once (plain text: the sub line loses its colored spans)
   if (fresh.map(n => logNote({ key: n.key, t: n.at, sym: n.sym, kind: n.cls.trim().split(' ').pop(), msg: n.msg, sub: n.sub.replace(/<[^>]+>/g, ''), ...(n.nums?.lvl != null ? { ...n.nums, dir: n.dir } : {}) })).some(Boolean)) save();
   if (fresh.length && Date.now() - pageStart > 15000) { const n0 = fresh.sort((a, b) => b.at - a.at)[0]; chime(n0.dir, n0.snd || defaultSound(n0.cls === 'follow' ? 'follow' : 'alert')); fresh.forEach(n => { if (pushState === 'on' && ['follow', 'alert', 'buy', 'sell'].includes(n.cls.trim().split(' ').pop())) return;   /* the room pushes these */ const t = noteText({ sym: n.sym, kind: n.cls.trim().split(' ').pop(), msg: n.msg, sub: n.sub.replace(/<[^>]+>/g, ''), dir: n.dir, ...n.nums }); sysNotify(t.title, t.body, n.sym); }); }   // the newest note sets the chime: its direction and its alert's own sound
+  if (!document.hidden) {   /* a minute on screen, then gone like its ✕ */
+    const now = Date.now(), due = items.filter(n => now - (noteSeen.get(n.key) ?? (noteSeen.set(n.key, now), now)) >= NOTE_MS);
+    if (due.length && !(matchMedia('(hover: hover)').matches && box.matches(':hover'))) { due.forEach(n => { ackNote(n.key); noteSeen.delete(n.key); }); items = items.filter(n => !due.includes(n)); save(); patchRows(false); }
+    clearTimeout(noteTimer); if (items.length) noteTimer = setTimeout(renderNotes, Math.max(1000, NOTE_MS + 100 - (now - Math.min(...items.map(n => noteSeen.get(n.key) ?? now)))));   /* its own timer: a closed market sends no quotes to re-render on */
+  }
   const shown = notesOpen ? items : items.slice(0, 2);   // two at a time; the rest behind "+N more"
   // Shown short: the title says what happened (same words as the system notification), the second line only how long
   // ago — earnings keep their EPS / revenue line. Prices stay in the history / push body.
