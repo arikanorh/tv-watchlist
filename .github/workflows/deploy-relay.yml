@@ -3,7 +3,7 @@ name: Deploy relay
 on:
   push:
     branches: [main, dev]
-    paths: ['relay/**']
+    paths: ['relay/**', 'core.js']
   workflow_dispatch:
 
 jobs:
