@@ -90,8 +90,8 @@
 
   /* List table */
   .cols, .row { display: grid; grid-template-columns: minmax(0, 1fr) 88px 66px 72px; gap: 8px; align-items: center; padding: 0 14px; }
-  body.regular .cols, body.regular .row { grid-template-columns: minmax(0, 1fr) 88px 66px; }
-  body.regular .cols .x, body.regular .row .ext { display: none; }
+  body.regular .cols, body.regular .row, body.noext .cols, body.noext .row { grid-template-columns: minmax(0, 1fr) 88px 66px; }
+  body.regular .cols .x, body.regular .row .ext, body.noext .cols .x, body.noext .row .ext { display: none; }   /* noext: the list has no symbol with an extended session (crypto, BIST, FX, indices) */
   .cols .sortcol.x { text-align: right; }
   .cols { flex-shrink: 0; height: 30px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
   .cols span:not(:first-child), .cols .sortcol { text-align: right; }
@@ -112,7 +112,7 @@
   .row .sym { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
   .row .stl { display: none; flex-shrink: 0; width: 13px; height: 13px; background: var(--pre); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center / contain no-repeat; }
   [data-alt]::after { content: attr(data-alt); display: inline-block; margin-left: 4px; padding: 0 3px; border-radius: 3px; font-size: 9px; font-weight: 700; line-height: 13px; vertical-align: 1px; color: var(--bg); background: var(--accent); }   /* official feed: F = Finnhub, B = Binance */
-  body.regular .row.delayed .px::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; position: relative; top: -1px; }   /* delayed feed in the regular session (Ext hidden): a grey dot before Last; otherwise the Ext dot turns grey */
+  body.regular .row.delayed .px::before, body.noext .row.delayed .px::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; position: relative; top: -1px; }   /* delayed feed in the regular session (Ext hidden): a grey dot before Last; otherwise the Ext dot turns grey */
   .row.cached .px, .row.cached .chg, .row.cached .ext, .pin.cached .l2, body.qcached small[data-lv], body.qcached #hlPct, body.qcached #lhPct, body.qcached #hsPx, body.qcached #hsChg { opacity: .5; }   /* cold start: last session's saved quote, not live yet */
   .row.stale .stl { display: block; } .row.stale .px, .row.stale .chg, .row.stale .ext { opacity: .35; text-decoration: line-through; text-decoration-thickness: 1px; }
   .row .sym b { flex-shrink: 0; font-weight: 600; white-space: nowrap; }   /* the ticker never shrinks; tags after it get clipped first */
@@ -910,9 +910,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.9"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.10"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.9';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.10';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1443,6 +1443,21 @@ function wsConnect() {
 // Overnight (20:00–04:00 ET) US stocks trade on Blue Ocean ATS, carried as a separate BOATS:<ticker> symbol whose price
 // never reaches the primary listing. Subscribe those twins only during the overnight phase.
 const US_EX = new Set(['NASDAQ', 'NYSE', 'AMEX', 'NYSEARCA', 'ARCA', 'BATS']);
+// Ext column: only US-listed stocks and funds have pre / post / overnight sessions. Crypto trades around the clock, BIST,
+// FX, indices, CFDs and futures have no extended session: their Ext cell stays empty, and a list without any symbol that
+// can have one drops the column (body.noext) on phone and desktop. Exchange prefix plus the quote's type (once known).
+const EXT_EX = new Set([...US_EX, 'CBOE']);
+const canExt = sym => { const [ex, t] = sym.split(':'); return !!t && EXT_EX.has(ex) && !NON_EQUITY.has(raw[sym]?.type); };
+const listHasExt = l => flatSymbols(l).some(canExt);
+// the sort that applies to the active list: Ext sort falls back to Chg% where the list has no Ext column
+const sortBy = () => state.sort === 'ext' && document.body.classList.contains('noext') ? 'chg' : state.sort;
+function syncExtCol() {
+  const no = !listHasExt(activeList());
+  if (document.body.classList.contains('noext') === no) return false;
+  document.body.classList.toggle('noext', no);
+  for (const b of document.querySelectorAll('.sortcol')) b.classList.toggle('on', sortBy() === b.dataset.by);
+  return true;
+}
 const boatsOf = sym => { const [ex, t] = sym.split(':'); return t && US_EX.has(ex) && !NON_EQUITY.has(raw[sym]?.type) ? 'BOATS:' + t : null; };
 const overnightNow = () => sessionPhase()[0] === 'night';
 /* A BOATS print counts only if it is from tonight's session (20:00 ET on): on a holiday night (Thanksgiving 2026) Blue Ocean
@@ -3092,7 +3107,7 @@ const ownBar = v => v && v.length >= 5 ? { time: v[0] + (own.intraday ? -new Dat
 const volBar = b => ({ time: b.time, value: b.vol, color: b.close >= b.open ? 'rgba(8, 153, 129, .35)' : 'rgba(242, 54, 69, .35)' });
 
 // ================= Rendering =================
-function render() { renderChips(); renderRows(); renderHeader(); renderSentiment(); for (const b of document.querySelectorAll('.sortcol')) b.classList.toggle('on', state.sort === b.dataset.by); document.body.classList.toggle('sorted', !!state.sort); }
+function render() { renderChips(); renderRows(); renderHeader(); renderSentiment(); for (const b of document.querySelectorAll('.sortcol')) b.classList.toggle('on', sortBy() === b.dataset.by); document.body.classList.toggle('sorted', !!state.sort); }
 // Lists show as an icon (`l.icon`, else by list id: US / TR flags, Bitcoin, eye; the Earnings list a calendar), a name
 // that starts with an emoji as that emoji ("🚀 Moon" → 🚀), else a two-letter tag (initials of two words, or the first
 // two letters). The full name is the tooltip and the list head.
@@ -3289,13 +3304,14 @@ const rowHtml = (sym, gi, i = -1, n = 0) => `<div class="row${sym === state.symb
 let lastSortRender = 0, lastSortKey = '', lastRank = {};
 const MV_ARROW = '<svg viewBox="0 0 10 10"><path d="M5 1.5 9 7.5H1z" fill="currentColor"/></svg>';
 function renderRows() {
-  const l = activeList(), all = flatSymbols(l);
+  syncExtCol();
+  const l = activeList(), all = flatSymbols(l), sort = sortBy();
   let html = '';
   if (!all.length && !l.auto) html = '<div class="empty">This list is empty.</div>';
   else if (!all.length && l.auto === 'points') html = '<div class="empty">No buy or sell points yet. Right-click the chart → Horizontal ray → Buy point / Sell point, or a row → Alerts.</div>';
   else if (state.sort) {
     // One group, biggest Chg% (or Ext) first.
-    const giOf = sy => l.groups.findIndex(g => g.symbols.includes(sy)), key = state.sort === 'ext' ? 'e' : 'c';
+    const giOf = sy => l.groups.findIndex(g => g.symbols.includes(sy)), key = sort === 'ext' ? 'e' : 'c';
     // Symbols above the first section header (a headerless first group, when the list has sections) stay on top in
     // their own order, without a header.
     const byKey = (a, b) => (quotes[b]?.[key] ?? -Infinity) - (quotes[a]?.[key] ?? -Infinity);
@@ -3305,14 +3321,14 @@ function renderRows() {
     const rest = all.filter(sy => !pinned.has(sy)).sort(byKey);   // everything in a section is sorted
     // Arrows only for the symbols that actually jumped: the longest run that kept its old relative order stays quiet
     // (so one big mover doesn't light up every row it passed). None on list / sort switch; adds/removes don't count.
-    const sortKey = l.id + '|' + state.sort, both = sortKey === lastSortKey ? rest.filter(sy => sy in lastRank) : [], moved = {};
+    const sortKey = l.id + '|' + sort, both = sortKey === lastSortKey ? rest.filter(sy => sy in lastRank) : [], moved = {};
     const r = both.map(sy => lastRank[sy]), len = r.map(() => 1), prev = r.map(() => -1);
     for (let i = 0; i < r.length; i++) for (let j = 0; j < i; j++) if (r[j] < r[i] && len[j] + 1 > len[i]) { len[i] = len[j] + 1; prev[i] = j; }
     const keep = new Set();
     for (let i = len.length ? len.indexOf(Math.max(...len)) : -1; i >= 0; i = prev[i]) keep.add(both[i]);
     const oldIdx = Object.fromEntries([...both].sort((a, b) => lastRank[a] - lastRank[b]).map((sy, i) => [sy, i]));
     both.forEach((sy, i) => { if (!keep.has(sy)) moved[sy] = i < oldIdx[sy] ? 'up' : 'down'; });
-    html += ghHtml(state.sort === 'ext' ? 'By ext' : 'By change', rest.length, null, false, true) + rest.map(sy => rowHtml(sy, giOf(sy)).replace('</b>', moved[sy] ? `</b><i class="mv ${moved[sy]}">${MV_ARROW}</i>` : '</b>')).join('');
+    html += ghHtml(sort === 'ext' ? 'By ext' : 'By change', rest.length, null, false, true) + rest.map(sy => rowHtml(sy, giOf(sy)).replace('</b>', moved[sy] ? `</b><i class="mv ${moved[sy]}">${MV_ARROW}</i>` : '</b>')).join('');
     lastSortRender = Date.now(); lastSortKey = sortKey; lastRank = Object.fromEntries(rest.map((sy, i) => [sy, i]));
   } else {
     const single = l.groups.length === 1, first = l.groups.findIndex(g => !g.auto);
@@ -3336,7 +3352,7 @@ function cellsFor(sym) {
   const last = !regular && q.ep != null ? q.ep : q.p;   // outside regular hours Last is the extended price
   return {
     px: fmtPrice(last), chg: pct(q.c), chgCls: dir(q.c),
-    ext: q.e == null ? (q.ss ? ssDot(sym, q.ss) : '') : ssDot(sym, q.ss) + pct(q.e), extCls: dir(q.e),
+    ext: !canExt(sym) ? '' : q.e == null ? (q.ss ? ssDot(sym, q.ss) : '') : ssDot(sym, q.ss) + pct(q.e), extCls: dir(q.e),
   };
 }
 function flash(node, cls) { if (node.classList.contains('flash')) return; node.classList.add('flash', cls); node.addEventListener('animationend', () => node.classList.remove('flash', cls), { once: true }); }
@@ -3512,7 +3528,8 @@ function renderQuotes() {
   if (Date.now() - lastSpark > 5000) { lastSpark = Date.now(); renderSentiment(); }
   document.body.classList.toggle('regular', regular);
   // In sorted view, re-order at most every 3 s and never under a finger or an open sheet.
-  if (state.sort && Date.now() - lastSortRender > 3000 && !press && $('sheet').hidden) renderRows();
+  if (syncExtCol() && state.sort === 'ext') renderRows();   // a quote's type just showed the list has no Ext column: re-sort by Chg%
+  else if (state.sort && Date.now() - lastSortRender > 3000 && !press && $('sheet').hidden) renderRows();
   else patchRows(true);
   if (!press) { updateEarnings(); updatePoints(); }
   checkAlerts(); renderNotes(); drawerTick();
