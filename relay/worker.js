@@ -8,6 +8,8 @@ import { DurableObject } from 'cloudflare:workers';
 import TVCore from '../core.js';
 const { nyParts, usPhase, noteText: pushText, alertBucket, armed, crossed, wickOf, checkLines } = TVCore;
 
+// The Finnhub key: worker secret FINNHUB_KEY, or FINNHUB_API_KEY (the name it was added under on 6 Dec 2026).
+const fhKey = env => env.FINNHUB_KEY || env.FINNHUB_API_KEY || '';
 const UPSTREAM = 'https://data.tradingview.com/socket.io/websocket?from=chart%2F&type=chart';
 // Only these page origins may use the relay (plus private-LAN dev servers, e.g. a phone on the same Wi-Fi).
 const LAN_ORIGIN = /^http:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+(:\d+)?$/;
@@ -112,16 +114,17 @@ async function livePrices(syms) {
 // the check also sees wicks between its one-a-minute prices (`wickOf` in core.js). US stocks: the session the price comes
 // from (regular / extended in pre / post / 24h overnight with the Blue Ocean bars), nothing when closed. 8 s cap; a symbol
 // without bars just keeps the snapshot check.
-async function minuteBars(syms, n = 6) {
+async function minuteBars(syms, n = 6, diag = {}) {   // diag gets { err: { sym: message }, timeout, ms } for the check log
   const ph = usPhase(), list = syms.filter(s => !(US_EX.has(s.split(':')[0]) && ph === 'closed')).slice(0, 40);
   if (!list.length) return {};
+  const t0 = Date.now(); diag.err = {};
   const up = await fetch(UPSTREAM, { headers: { Upgrade: 'websocket', Origin: 'https://www.tradingview.com' } });
-  const ws = up.webSocket; if (!ws) return {};
+  const ws = up.webSocket; if (!ws) { diag.fail = 'no websocket (HTTP ' + up.status + ')'; return {}; }
   ws.accept();
   const out = {}, done = new Set(), frame = o => { const j = JSON.stringify(o); return '~m~' + j.length + '~m~' + j; };
   const sess = s => !US_EX.has(s.split(':')[0]) ? 'extended' : ph === 'open' ? 'regular' : ph === 'night' ? '24h' : 'extended';
   await new Promise(res => {
-    const end = setTimeout(res, 8000), fin = () => { clearTimeout(end); res(); };
+    const end = setTimeout(() => { diag.timeout = true; res(); }, 8000), fin = () => { clearTimeout(end); res(); };
     ws.addEventListener('message', e => {
       for (const part of String(e.data).split(/~m~\d+~m~/).filter(Boolean)) {
         if (part.startsWith('~h~')) { try { ws.send('~m~' + part.length + '~m~' + part); } catch (_) {} continue; }
@@ -132,11 +135,12 @@ async function minuteBars(syms, n = 6) {
           const L = out[list[i]] || (out[list[i]] = []);
           for (const b of bs) { const v = b?.v; if (!Array.isArray(v)) continue; const k = L.findIndex(x => x[0] === v[0]); const row = [v[0], v[2], v[3]]; if (k >= 0) L[k] = row; else L.push(row); }
         }
-        if (['series_completed', 'symbol_error', 'series_error', 'critical_error'].includes(m.m)) done.add(i);
+        if (['series_completed', 'symbol_error', 'series_error', 'critical_error'].includes(m.m)) { done.add(i); if (m.m !== 'series_completed') diag.err[list[i]] = m.m + ' ' + JSON.stringify(m.p.slice(1)).slice(0, 200); }
       }
       if (done.size >= list.length) fin();
     });
-    ws.addEventListener('close', fin); ws.addEventListener('error', fin);
+    ws.addEventListener('close', e => { if (done.size < list.length) diag.closed = e.code + ' ' + (e.reason || ''); fin(); });
+    ws.addEventListener('error', e => { diag.wsError = String(e?.message || e?.error || 'error'); fin(); });
     ws.send(frame({ m: 'set_auth_token', p: ['unauthorized_user_token'] }));
     list.forEach((s, i) => {
       const cs = 'cs_' + i;
@@ -146,6 +150,7 @@ async function minuteBars(syms, n = 6) {
     });
   });
   try { ws.close(1000, 'done'); } catch (_) {}
+  diag.ms = Date.now() - t0;
   return out;
 }
 // Prices from TradingView's scanner (US stocks there are 15 min delayed; VIX, crypto, FX, yields are live) — fallback when
@@ -220,7 +225,13 @@ export class SyncRoom extends DurableObject {
         const text = await request.text(); if (text.length > 64000) return json({ error: 'too large' }, 413, cors);
         let batch; try { batch = JSON.parse(text); } catch (_) { return json({ error: 'bad json' }, 400, cors); }
         if (!Array.isArray(batch)) return json({ error: 'bad log' }, 400, cors);
-        log = [...log, ...batch.slice(0, 300).map(e => ({ ...e, at: now }))].slice(-LOG_MAX);
+        const add = batch.slice(0, 300).map(e => ({ ...e, at: now }));
+        // also into Workers Logs (`ev: 'client'`), so client and relay events can be queried together on one timeline
+        // Routine info (socket open, chart loaded, sync merged) stays only in the room's own log; warnings, errors and
+        // fired alerts go to Workers Logs too, at most 30 a batch.
+        const keep = e => e && (e.k !== 'info' || /fired|note/.test(e.m || ''));
+        for (const e of add.filter(keep).slice(0, 30)) console.log({ ev: 'client', code, kind: e?.k, msg: e?.m, client: e?.c, device: e?.n, v: e?.v, t: e?.t ? new Date(e.t).toISOString() : null, d: e?.d });
+        log = [...log, ...add].slice(-LOG_MAX);
         await this.ctx.storage.put('log', log);
         return json({ ok: true, n: log.length }, 200, cors);
       }
@@ -363,27 +374,51 @@ export class SyncRoom extends DurableObject {
     // wicks since the previous check (at most 5 min back) count too: 1-minute bars' high / low (`wickOf`)
     const now0 = Date.now(), last = await this.ctx.storage.get('checkAt'), since = Math.max(last || now0, now0 - 5 * 60000);
     await this.ctx.storage.put('checkAt', now0);
-    const barsP = last ? minuteBars(syms).catch(() => ({})) : Promise.resolve({});
+    // one structured log line per check (Workers Logs, `ev: 'check'`): prices and their source, bars per symbol, swallowed errors
+    const log = { ev: 'check', syms: syms.length, since: last ? new Date(since).toISOString() : null, src: {}, errors: [], bars: {} }, bdiag = {};
+    const barsP = last ? minuteBars(syms, 6, bdiag).catch(e => { log.errors.push('bars: ' + (e?.message || e)); return {}; }) : Promise.resolve({});
     const prices = async list => {
-      let p = null; try { p = await livePrices(list); } catch (_) {}
+      let p = null; try { p = await livePrices(list); } catch (e) { log.errors.push('live: ' + (e?.message || e)); }
+      for (const s of list) if (p?.[s] != null) log.src[s] = 'tv';
       const miss = list.filter(s => p?.[s] == null);
-      if (miss.length && this.env.FINNHUB_KEY) { try { p = { ...(await finnhubPrices(miss, this.env.FINNHUB_KEY)), ...(p || {}) }; } catch (_) {} }
+      if (miss.length && fhKey(this.env)) { try { const f = await finnhubPrices(miss, fhKey(this.env)); for (const s in f) log.src[s] = 'finnhub'; p = { ...f, ...(p || {}) }; } catch (e) { log.errors.push('finnhub: ' + (e?.message || e)); } }
       if (p && Object.keys(p).length) return p;
-      try { return await scanPrices(list); } catch (_) { return null; }
+      try { const q = await scanPrices(list); for (const s in q || {}) log.src[s] = 'scanner'; return q; } catch (e) { log.errors.push('scan: ' + (e?.message || e)); return null; }
     };
-    const [p1, bars] = await Promise.all([prices(syms), barsP]); if (!p1) return;
+    const [p1, bars] = await Promise.all([prices(syms), barsP]);
+    // Kept small: the per-symbol detail only where it matters (a line within 1 % of the price or a bar, no bars, an error),
+    // all symbols once an hour; every other check is one short line.
+    const full = new Date(now0).getUTCMinutes() === 0, near = (s, row) => (lines[s] || []).some(ln => armed(ln) && [row.p, row.hiSince, row.loSince].some(v => v != null && Math.abs(v - ln.p) <= Math.abs(ln.p) * 0.01));
+    let okBars = 0;
+    for (const s of syms) {
+      const b = bars[s], row = { p: p1?.[s] ?? null, src: log.src[s] || null, n: Array.isArray(b) ? b.length : 0 };
+      if (row.n) { const L = b.filter(x => x[0] * 1000 >= Math.floor(since / 60000) * 60000); row.hi = Math.max(...b.map(x => x[1])); row.lo = Math.min(...b.map(x => x[2])); row.hiSince = L.length ? Math.max(...L.map(x => x[1])) : null; row.loSince = L.length ? Math.min(...L.map(x => x[2])) : null; row.lastBar = new Date(b[b.length - 1][0] * 1000).toISOString(); }
+      if (bdiag.err?.[s]) row.err = bdiag.err[s];
+      if (row.n) okBars++;
+      if (full || row.err || (last && !row.n) || row.p == null || near(s, row)) log.bars[s] = row;
+    }
+    log.okBars = okBars; if (!Object.keys(log.bars).length) delete log.bars;
+    if (!log.errors.length) delete log.errors;
+    delete log.src;
+    Object.assign(log, { barsMs: bdiag.ms ?? null, barsTimeout: !!bdiag.timeout, barsFail: bdiag.fail || bdiag.closed || bdiag.wsError || null });
+    if (!p1) { log.result = 'no prices'; console.log(log); return; }
     // alerts / points now, and which follow lines are crossed
     let d = await this.ctx.storage.get('doc'); if (!d) return;
     let next = structuredClone(d);
     const hitIds = new Set(), csyms = new Set(), chg = sym => dayChg[sym];
     for (const [sym, L] of Object.entries(next.lines || {})) { const p = p1[sym]; if (p == null || !Array.isArray(L)) continue; for (const ln of L) if (ln.k === 'follow' && armed(ln) && (crossed(ln, p) || wickOf(ln, bars[sym], since) != null)) { hitIds.add(ln.id); csyms.add(sym); } }
-    if (checkLines(next, p1, { only: 'other', chg, bars, since })) await this.commit(d, next);
+    const fired = checkLines(next, p1, { only: 'other', chg, bars, since });
+    log.fired = fired || 0; log.followHit = [...csyms];
+    console.log(log);
+    if (fired) await this.commit(d, next);
     // follow: 5 s debounce on the crossed symbols, then the pairs (and notes whose quiet period ended)
     let p2 = p1;
     if (hitIds.size) { await sleep(5000); const q = await prices([...csyms]); p2 = { ...p1, ...(q || {}) }; }
     d = await this.ctx.storage.get('doc'); if (!d) return;
     next = structuredClone(d);
-    if (checkLines(next, p2, { only: 'follow', force: hitIds, chg })) await this.commit(d, next);
+    const firedF = checkLines(next, p2, { only: 'follow', force: hitIds, chg });
+    if (hitIds.size || firedF) console.log({ ev: 'follow', syms: [...csyms], fired: firedF || 0, p: Object.fromEntries([...csyms].map(s => [s, p2[s] ?? null])) });
+    if (firedF) await this.commit(d, next);
   }
   async commit(d, next) {   // store a checked doc, send it to the open devices, push its new notes
     next.updatedAt = Math.max(Date.now(), d.updatedAt + 1);
@@ -495,7 +530,7 @@ export default {
       if (!allowed(origin, env)) return new Response('forbidden', { status: 403 });
       const cors = { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' };
       if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-      const key = env.FINNHUB_KEY;
+      const key = fhKey(env);
       if (!key) return new Response(JSON.stringify({ error: 'FINNHUB_KEY not set' }), { status: 503, headers: { ...cors, 'Content-Type': 'application/json' } });
       if (url.pathname === '/finnhub/ws') {
         if (request.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426, headers: cors });

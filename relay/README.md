@@ -30,7 +30,7 @@ Add any new page origin to `ALLOWED_ORIGINS` in `worker.js`.
 
 ## Official price feed (Finnhub)
 
-The key lives only here, as the worker secret `FINNHUB_KEY` (a free key from finnhub.io): Cloudflare dashboard → Workers & Pages → `tv-watchlist-relay` → Settings → Variables and Secrets → Add → type Secret, name `FINNHUB_KEY`; or `cd relay && npx wrangler secret put FINNHUB_KEY`. It takes effect at once, no redeploy.
+The key lives only here, as the worker secret `FINNHUB_KEY` (a free key from finnhub.io): Cloudflare dashboard → Workers & Pages → `tv-watchlist-relay` → Settings → Variables and Secrets → Add → type Secret, name `FINNHUB_KEY`; or `cd relay && npx wrangler secret put FINNHUB_KEY`. `FINNHUB_API_KEY` is read too (the live worker has it under that name since 6 Dec 2026). It takes effect at once, no redeploy.
 
 - `GET /finnhub/quote?symbol=AAPL` → Finnhub `/quote` (cached 15 s); websocket `/finnhub/ws` → Finnhub's trade stream, piped by the runtime. Allowed origins only; 503 without the secret.
 - The alert check fills US stocks the TradingView quote session didn't price during the regular session from Finnhub `/quote` (at most 20 symbols a check), before the delayed scanner.

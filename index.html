@@ -908,9 +908,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script src="https://s3.tradingview.com/tv.js"></script>
-<script src="core.js?v=19.5"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.7"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.5';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.7';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1632,8 +1632,8 @@ function altSync() {
   // Finnhub: websocket for trades, REST for the previous close (and a first price before any trade)
   if (!on || fhNoKey || !fh.length) { if (fhWs) { fhWs.onclose = null; fhWs.close(); fhWs = null; } fhSubs = new Set(); altStat.fh = !on ? 'off' : fhNoKey ? 'relay has no key (FINNHUB_KEY)' : 'no symbols'; }
   else {
-    if (!fhWs) fhConnect();
-    else if (fhWs.readyState === 1) {
+    if (!fhWs && !fhTimer) fhConnect();   // a pending reconnect keeps its backoff (this runs every 10 s)
+    else if (fhWs?.readyState === 1) {
       const want = new Set(fh.map(fhSym));
       for (const t of fhSubs) if (!want.has(t)) fhWs.send(JSON.stringify({ type: 'unsubscribe', symbol: t }));
       for (const t of want) if (!fhSubs.has(t)) fhWs.send(JSON.stringify({ type: 'subscribe', symbol: t }));
@@ -1651,9 +1651,10 @@ function altSync() {
   if (!on) for (const s of Object.keys(alt)) delete alt[s];
 }
 function fhConnect() {
-  clearTimeout(fhTimer); altStat.fh = 'connecting'; fhSubs = new Set();
+  clearTimeout(fhTimer); fhTimer = null; altStat.fh = 'connecting'; fhSubs = new Set();
   const w = fhWs = new WebSocket(fhWsUrl());
-  w.onopen = () => { fhRetry = 0; altStat.fh = 'live'; clog('info', 'finnhub: socket open'); altSync(); };
+  let opened = false;
+  w.onopen = () => { opened = true; fhRetry = 0; altStat.fh = 'live'; clog('info', 'finnhub: socket open'); altSync(); };
   w.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
     if (m.type === 'error') { altStat.fh = 'error: ' + (m.msg || '?'); clog('warn', 'finnhub error', { msg: m.msg }); return; }
@@ -1666,7 +1667,10 @@ function fhConnect() {
     if (fhWs !== w) return;
     fhWs = null; altStat.fh = altStat.fh.startsWith('error') ? altStat.fh : altStat.fh === 'connecting' ? (altCfg.key ? 'error: could not connect (check the key)' : 'error: could not connect') : 'reconnecting';
     clog('warn', 'finnhub: socket closed', { code: e.code });
-    fhTimer = setTimeout(() => { if (altCfg.mode !== 'off' && !fhNoKey) fhConnect(); }, Math.min(60000, 2000 * 2 ** fhRetry++));
+    // never opened through the relay: a websocket can't see the HTTP status, so ask the REST route whether the relay has a key
+    // (6 Dec 2026: the relay answered 503 and the page retried every 10 s)
+    if (!opened && !altCfg.key) fetch(fhQuoteUrl('AAPL')).then(r => { if (r.status === 503) { fhNoKey = true; clearTimeout(fhTimer); fhTimer = null; altSync(); } }).catch(() => {});
+    fhTimer = setTimeout(() => { fhTimer = null; if (altCfg.mode !== 'off' && !fhNoKey) fhConnect(); }, Math.min(60000, 2000 * 2 ** fhRetry++));
   };
 }
 async function fhRest() {
