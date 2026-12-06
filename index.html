@@ -128,7 +128,7 @@
   body.perp .cols, body.perp .row { grid-template-columns: minmax(0, 1fr) 74px 62px 62px 62px; gap: 6px; }
   body.perp.regular .cols, body.perp.regular .row { grid-template-columns: minmax(0, 1fr) 88px 66px 66px; gap: 8px; }
   .row .pp { flex-direction: column; align-items: flex-end; justify-content: center; font-size: 13px; line-height: 1.15; white-space: nowrap; cursor: pointer; }
-  .row .pp small { font-size: 11px; color: var(--muted); }   /* the perp's price over its move; tap opens the perp's chart */
+  .row .px.pxp { color: #12b5cb; }   /* Last = the perp's price while the market is closed; tap the Perp cell for its chart */
   .row .pp span { display: flex; align-items: center; gap: 5px; }
   .pdi { width: 6px; height: 6px; flex-shrink: 0; background: #12b5cb; transform: rotate(45deg); }
   .ss { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
@@ -1553,7 +1553,7 @@ function perpChg(sym) {
 function paintPerp(el, sym) {
   if (!el) return;
   const v = document.body.classList.contains('perp') ? perpChg(sym) : null, ps = perpMap[perpTicker(sym)]?.sym;
-  const h = v == null ? '' : `<small>${fmtPrice(perpRaw[ps].lp)}</small><span><i class="pdi"></i>${pct(v)}</span>`;
+  const h = v == null ? '' : `<span><i class="pdi"></i>${pct(v)}</span>`;
   if (el.innerHTML !== h) el.innerHTML = h;
   el.classList.toggle('up', v > 0); el.classList.toggle('down', v < 0);
   const tip = v == null ? '' : `${ps} ${fmtPrice(perpRaw[ps].lp)}: stock perpetual vs the close ${fmtPrice(raw[sym].lp)}. Not an exchange price; no alerts. Tap for its chart.`;
@@ -3429,8 +3429,9 @@ function cellsFor(sym) {
   const q = quotes[sym];
   if (!q) return { px: '', chg: '', chgCls: '', ext: '', extCls: '' };
   const last = !regular && q.ep != null ? q.ep : q.p;   // outside regular hours Last is the extended price
+  const pl = document.body.classList.contains('perp') && perpChg(sym) != null ? perpRaw[perpMap[perpTicker(sym)].sym].lp : null;   // market closed: the perp's price (cyan)
   return {
-    px: fmtPrice(last), chg: pct(q.c), chgCls: dir(q.c),
+    px: fmtPrice(pl ?? last), pxPerp: pl != null, chg: pct(q.c), chgCls: dir(q.c),
     ext: !canExt(sym) ? '' : q.e == null ? (q.ss ? ssDot(sym, q.ss) : '') : ssDot(sym, q.ss) + pct(q.e), extCls: dir(q.e),
   };
 }
@@ -3478,6 +3479,7 @@ function patchRows(withFlash = true) {
       px.textContent = c.px;
       if (withFlash && !isNaN(d)) flash(px, d > 0 ? 'f-up' : d < 0 ? 'f-down' : 'f-same');
     }
+    if (px.classList.contains('pxp') !== !!c.pxPerp) px.classList.toggle('pxp', !!c.pxPerp);
     if (chg.textContent !== c.chg) { chg.textContent = c.chg; if (withFlash) flash(chg, 'f-same'); }
     chg.classList.toggle('up', c.chgCls === 'up'); chg.classList.toggle('down', c.chgCls === 'down');
     if (ext.innerHTML !== c.ext) { ext.innerHTML = c.ext; if (withFlash && c.ext) flash(ext, 'f-same'); }
