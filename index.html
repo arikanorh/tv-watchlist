@@ -908,9 +908,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script src="https://s3.tradingview.com/tv.js"></script>
-<script src="core.js?v=19.4"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.5"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.4';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.5';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -2561,7 +2561,7 @@ const rayFlash = new Map();   // ray id → until (ms): a follow pair that just 
 const followPair = (sym, g) => TVCore.followPair(symRays(sym), g);
 function addFollow(sym, center, step) {
   const g = Date.now().toString(36), t = own.want?.sym === sym && own.data?.length ? own.data[own.data.length - 1].time : nowBarTime();
-  const lo = { id: g + 'l', g, s: step, k: 'follow', t, p: +(center - step).toPrecision(10), d: -1 }, hi = { id: g + 'h', g, s: step, k: 'follow', t, p: +(center + step).toPrecision(10), d: 1 };
+  const ar = Date.now(), lo = { id: g + 'l', g, s: step, k: 'follow', t, p: +(center - step).toPrecision(10), d: -1, ar }, hi = { id: g + 'h', g, s: step, k: 'follow', t, p: +(center + step).toPrecision(10), d: 1, ar };
   setRays(sym, [...symRays(sym).filter(x => x.k !== 'follow'), lo, hi]); askNotify();   /* one follow pair per symbol: a new one replaces the old */
 }
 // The % change that goes with the alert price (livePrice): day change in the regular session, extended change outside.
@@ -2774,7 +2774,7 @@ function openAlerts(sym, around) {   // around: a price to centre a new follow a
   const followUpdate = fr => {
     const s = parseP(fr.querySelector('[data-fs]').value), c = parseP(fr.querySelector('[data-fc]').value), v = +fr.querySelector('[data-fn]').value, pair = followPair(sym, fr.dataset.g);
     if (s == null || c == null || c - s <= 0 || !pair.length) { toast('Step and centre must be positive numbers'); return; }
-    for (const x of pair) { const up = x.d > 0; x.s = s; x.p = +(up ? c + s : c - s).toPrecision(10); delete x.hit; if (v) x.n = v; else { delete x.n; delete x.nt; } }
+    for (const x of pair) { const up = x.d > 0; x.s = s; x.p = +(up ? c + s : c - s).toPrecision(10); x.ar = Date.now(); delete x.hit; if (v) x.n = v; else { delete x.n; delete x.nt; } }
     setRays(sym, [...symRays(sym)]); toast(`Follow ${fmtPrice(c - s)} / ${fmtPrice(c + s)} · ${v ? 'notify ≤ ' + NOTIFY_EVERY.find(x => x[0] === v)[1] : 'every move'}`); paint();
   };
   body.oninput = e => { const fr = e.target.closest('.fol[data-g]'); if (fr) fr.querySelector('[data-fu]').classList.add('on'); };
