@@ -122,6 +122,13 @@
   @keyframes mvFade { 0%, 15% { opacity: 1; } 30% { opacity: .55; } 45% { opacity: 1; } 100% { opacity: 0; } }
   .row .px, .row .chg, .row .ext { text-align: right; white-space: nowrap; }
   .row .ext { display: flex; align-items: center; justify-content: flex-end; gap: 5px; font-size: 13px; }
+  /* Perp column (weekends and holidays): the stock perpetual's move against the close; never a quote of the stock itself */
+  .cols .pp, .row .pp { display: none; }
+  body.perp .cols .pp { display: block; } body.perp .row .pp { display: flex; }
+  body.perp .cols, body.perp .row { grid-template-columns: minmax(0, 1fr) 74px 62px 62px 62px; gap: 6px; }
+  body.perp.regular .cols, body.perp.regular .row { grid-template-columns: minmax(0, 1fr) 88px 66px 66px; gap: 8px; }
+  .row .pp { align-items: center; justify-content: flex-end; gap: 5px; font-size: 13px; white-space: nowrap; }
+  .pdi { width: 6px; height: 6px; flex-shrink: 0; background: #12b5cb; transform: rotate(45deg); }
   .ss { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
   .ss.pre { background: var(--pre); } .ss.post { background: var(--post); } .ss.night { background: var(--night); } .ss.dly { background: var(--muted); }
   /* Flag strip = the border itself (desktop): hover shows it on unflagged rows, each click cycles the color */
@@ -856,7 +863,7 @@
       <div class="lhead"><b id="lhName"></b><span class="v" id="lhPct"></span></div>
       <div class="sent" id="sent"></div>
     </div>
-    <div class="cols"><span>Symbol</span><span>Last</span><button class="sortcol" data-act="sort" data-by="chg" title="Sort by change (indices stay on top); tap again for your order">Chg%</button><button class="sortcol x" data-act="sort" data-by="ext" title="Sort by extended-hours change; tap again for your order">Ext</button></div>
+    <div class="cols"><span>Symbol</span><span>Last</span><button class="sortcol" data-act="sort" data-by="chg" title="Sort by change (indices stay on top); tap again for your order">Chg%</button><button class="sortcol x" data-act="sort" data-by="ext" title="Sort by extended-hours change; tap again for your order">Ext</button><button class="sortcol pp" data-act="sort" data-by="perp" title="Market closed: the stock perpetual's move against the last close (Binance / OKX / Bitget). Tap to sort; tap again for your order">Perp</button></div>
     <div class="rows" id="rows"></div>
     <div class="dock">
       <div class="chips" id="chips"></div>
@@ -910,9 +917,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.11"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.12"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.11';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.12';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1191,7 +1198,7 @@ function syncAdopt(remote, notify = true, base = remote) {
   const el = ensureEarnings(state); for (const a of autoGroups) { const g = el.groups.find(x => x.auto === a.auto); if (g) g.symbols = a.symbols; }
   ensurePoints(state); updatePoints(false);
   if (remote.flags && typeof remote.flags === 'object') state.flags = remote.flags;
-  if ('sort' in remote) state.sort = ['chg', 'ext'].includes(remote.sort) ? remote.sort : null;   // the Chg% / Ext sort travels too
+  if ('sort' in remote) state.sort = ['chg', 'ext', 'perp'].includes(remote.sort) ? remote.sort : null;   // the Chg% / Ext sort travels too
   if (remote.lines && typeof remote.lines === 'object') { state.lines = remote.lines; oneFollow(state.lines); }   // chart lines and alerts too (one follow pair per symbol)
   if (remote.seen && typeof remote.seen === 'object') state.seen = remote.seen;   // dismissed earnings notes
   if (Array.isArray(remote.pins)) state.pins = remote.pins;   // pinned quick symbols
@@ -1425,7 +1432,9 @@ function wsConnect() {
     for (const part of String(e.data).split(/~m~\d+~m~/).filter(Boolean)) {
       if (part.startsWith('~h~')) { ws.send('~m~' + part.length + '~m~' + part); continue; }
       let m; try { m = JSON.parse(part); } catch (_) { continue; }
-      if (m.m !== 'qsd' || m.p[1]?.s !== 'ok') continue;
+      if (m.m !== 'qsd') continue;
+      if (perpBySym[m.p[1]?.n]) { perpOnMsg(m.p[1].n, m.p[1].s === 'ok' ? m.p[1].v : null); continue; }   // never reaches quotes / alerts
+      if (m.p[1]?.s !== 'ok') continue;
       lastData = Date.now();
       const n = m.p[1].n;
       if (n.startsWith('BOATS:')) { raw[n] = Object.assign(raw[n] || {}, m.p[1].v); allSymbols().filter(x => boatsOf(x) === n).forEach(x => onQuote(x, {})); }
@@ -1450,11 +1459,12 @@ const EXT_EX = new Set([...US_EX, 'CBOE']);
 const canExt = sym => { const [ex, t] = sym.split(':'); return !!t && EXT_EX.has(ex) && !NON_EQUITY.has(raw[sym]?.type); };
 const listHasExt = l => flatSymbols(l).some(canExt);
 // the sort that applies to the active list: Ext sort falls back to Chg% where the list has no Ext column
-const sortBy = () => state.sort === 'ext' && document.body.classList.contains('noext') ? 'chg' : state.sort;
+const sortBy = () => state.sort === 'ext' && document.body.classList.contains('noext') ? 'chg' : state.sort === 'perp' && !document.body.classList.contains('perp') ? 'chg' : state.sort;
 function syncExtCol() {
-  const no = !listHasExt(activeList());
-  if (document.body.classList.contains('noext') === no) return false;
+  const no = !listHasExt(activeList()), pp = !no && perpOn();
+  if (document.body.classList.contains('noext') === no && document.body.classList.contains('perp') === pp) return false;
   document.body.classList.toggle('noext', no);
+  document.body.classList.toggle('perp', pp);
   for (const b of document.querySelectorAll('.sortcol')) b.classList.toggle('on', sortBy() === b.dataset.by);
   return true;
 }
@@ -1485,12 +1495,72 @@ function wsSync() {
   if (quoteSource === 'poll') return pollNow();
   if (!ws || ws.readyState !== 1) return;
   const base = allSymbols();
-  const want = overnightNow() ? [...new Set([...base, ...base.map(boatsOf).filter(Boolean)])] : base;
+  const want = [...new Set([...(overnightNow() ? [...base, ...base.map(boatsOf).filter(Boolean)] : base), ...perpWant()])];
   const add = want.filter(x => !wsSubscribed.includes(x)), del = wsSubscribed.filter(x => !want.includes(x));
   if (del.length) wsSend({ m: 'quote_remove_symbols', p: ['qs', ...del] });
   if (add.length) wsSend({ m: 'quote_add_symbols', p: ['qs', ...add] });
   wsSubscribed = want;
 }
+// Perp column: while the US market is closed (weekend, exchange holiday: TVCore.usClosed) US stocks and funds that have a
+// stock perpetual on a crypto venue show its move against the stock's last close in an extra, sortable column. The perp
+// is probed per ticker (BINANCE → OKX → BITGET `<T>USDT.P`, TVCore.perpCandidates) on the quote socket and kept only if its
+// price is within 25% of the stock's (TVCore.perpMatches); misses are re-probed after a week. Perp prices live in perpRaw
+// only: they never reach `quotes`, so they fire no alert, point or follow pair and stay out of sentiment and its history.
+// Per device, on by default; Settings → "Perp column on weekends". Not available on the scanner poll.
+const PERP_KEY = 'tvwl.perp.v1', PERP_MAP_KEY = 'tvwl.perpmap.v1', PERP_RETRY_MS = 7 * 86400000;
+const perpCfg = (() => { try { return { on: true, ...JSON.parse(localStorage.getItem(PERP_KEY) || '{}') }; } catch (_) { return { on: true }; } })();
+let perpMap = {}; try { perpMap = JSON.parse(localStorage.getItem(PERP_MAP_KEY)) || {}; } catch (_) {}   // ticker → { i: candidate tried, sym: found, at }
+const perpRaw = {}, perpBySym = {};   // perp symbol → { lp, … } / → its stock ticker
+const perpSaveMap = () => { try { localStorage.setItem(PERP_MAP_KEY, JSON.stringify(perpMap)); } catch (_) {} };
+function perpOn() { return !!perpCfg.on && quoteSource === 'ws' && TVCore.usClosed(); }
+const perpTicker = sym => canExt(sym) ? sym.split(':')[1] : null;
+function perpWant() {
+  for (const k in perpBySym) delete perpBySym[k];
+  if (!perpOn()) return [];
+  const out = [];
+  for (const sym of allSymbols()) {
+    const t = perpTicker(sym); if (!t) continue;
+    const c = TVCore.perpCandidates(t);
+    if (perpMap[t] && !perpMap[t].sym && perpMap[t].i >= c.length && Date.now() - perpMap[t].at >= PERP_RETRY_MS) delete perpMap[t];   // none last week: ask again
+    const m = perpMap[t], ps = m?.sym || c[m?.i || 0];
+    if (ps) { perpBySym[ps] = t; out.push(ps); }
+  }
+  return [...new Set(out)];
+}
+const perpStock = t => allSymbols().find(sy => perpTicker(sy) === t);
+function perpNext(t) {   // this candidate doesn't exist or isn't the stock: try the next venue
+  const i = (perpMap[t]?.i || 0) + 1;
+  perpMap[t] = { i, at: Date.now() }; perpSaveMap();
+  clearTimeout(perpNext.timer); perpNext.timer = setTimeout(wsSync, 500);
+}
+function perpOnMsg(n, v) {
+  const t = perpBySym[n], m = perpMap[t];
+  if (!v) { if (!m?.sym || m.sym === n) perpNext(t); return; }   // no such symbol (or delisted): next venue
+  const r = perpRaw[n] = Object.assign(perpRaw[n] || {}, v), close = raw[perpStock(t)]?.lp;
+  if (!m?.sym && r.lp != null && close != null) {
+    if (TVCore.perpMatches(close, r.lp)) { perpMap[t] = { sym: n, at: Date.now() }; perpSaveMap(); clog('info', 'perp found', { t, n }); }
+    else { clog('info', 'perp rejected', { t, n, lp: r.lp, close }); return perpNext(t); }
+  }
+  if (!renderTimer) renderTimer = setTimeout(() => { renderTimer = null; renderQuotes(); }, 250);
+}
+// the perp's move against the stock's last close, once the perp is confirmed and while it still tracks the stock
+function perpChg(sym) {
+  const t = perpTicker(sym), ps = t && perpMap[t]?.sym, lp = ps && perpRaw[ps]?.lp, close = raw[sym]?.lp;
+  return lp != null && perpBySym[ps] && TVCore.perpMatches(close, lp) ? TVCore.perpChange(close, lp) : null;
+}
+function paintPerp(el, sym) {
+  if (!el) return;
+  const v = document.body.classList.contains('perp') ? perpChg(sym) : null, ps = perpMap[perpTicker(sym)]?.sym;
+  const h = v == null ? '' : '<i class="pdi"></i>' + pct(v);
+  if (el.innerHTML !== h) el.innerHTML = h;
+  el.classList.toggle('up', v > 0); el.classList.toggle('down', v < 0);
+  const tip = v == null ? '' : `${ps} ${fmtPrice(perpRaw[ps].lp)}: stock perpetual vs the close ${fmtPrice(raw[sym].lp)}. Not an exchange price; no alerts.`;
+  if ((el.title || '') !== tip) el.title = tip;
+}
+// the market closes / opens (Fri 20:00 ET, Sun 20:00 ET, holidays): column and subscriptions follow
+let perpWas = null;
+function perpTick() { const on = perpOn(); if (on === perpWas) return; perpWas = on; wsSync(); if (syncExtCol()) render(); }
+setInterval(perpTick, 30000);
 let renderTimer = null;
 function onQuote(sym, v) {
   if (qCached.size && qCached.has(sym) && Object.keys(v).length) { qCached.delete(sym); qLiveAt = qLiveAt || Date.now(); }   // a live answer replaces the saved one
@@ -3299,7 +3369,7 @@ function openGroupMenu(gi) {
 // i / n: position in the group (up/down hidden at the ends and in sorted view)
 const rowHtml = (sym, gi, i = -1, n = 0) => `<div class="row${sym === state.symbol ? ' on' : ''}${activeList().groups[gi]?.auto ? ' auto' : ''}${flagColor(sym) ? ' flagged' : ''}" data-sym="${esc(sym)}" data-g="${gi}"${flagColor(sym) ? ` style="--c:${flagColor(sym)}"` : ''}>
 <button class="fl" data-act="row-flag" title="Flag: click to change the color" aria-label="Flag"></button>
-    <span class="sym"><b>${esc(short(sym))}</b><i class="stl" aria-label="No data"></i>${isBist(sym) ? TR_FLAG : ''}<i class="earn" hidden></i><span class="etw"></span><i class="erep" hidden>E</i><span class="alr"></span></span><span class="px"></span><span class="chg"></span><span class="ext"></span>
+    <span class="sym"><b>${esc(short(sym))}</b><i class="stl" aria-label="No data"></i>${isBist(sym) ? TR_FLAG : ''}<i class="earn" hidden></i><span class="etw"></span><i class="erep" hidden>E</i><span class="alr"></span></span><span class="px"></span><span class="chg"></span><span class="ext"></span><span class="pp"></span>
 </div>`;
 let lastSortRender = 0, lastSortKey = '', lastRank = {};
 const MV_ARROW = '<svg viewBox="0 0 10 10"><path d="M5 1.5 9 7.5H1z" fill="currentColor"/></svg>';
@@ -3314,7 +3384,8 @@ function renderRows() {
     const giOf = sy => l.groups.findIndex(g => g.symbols.includes(sy)), key = sort === 'ext' ? 'e' : 'c';
     // Symbols above the first section header (a headerless first group, when the list has sections) stay on top in
     // their own order, without a header.
-    const byKey = (a, b) => (quotes[b]?.[key] ?? -Infinity) - (quotes[a]?.[key] ?? -Infinity);
+    const val = sort === 'perp' ? sy => perpChg(sy) ?? -Infinity : sy => quotes[sy]?.[key] ?? -Infinity;
+    const byKey = (a, b) => val(b) - val(a);
     const fi = l.groups.findIndex(g => !g.auto), fg = l.groups[fi];
     const pinned = new Set(fg && !fg.name && l.groups.filter(g => !g.auto).length > 1 ? fg.symbols : []);
     html += [...pinned].map(sy => rowHtml(sy, fi)).join('');
@@ -3328,7 +3399,7 @@ function renderRows() {
     for (let i = len.length ? len.indexOf(Math.max(...len)) : -1; i >= 0; i = prev[i]) keep.add(both[i]);
     const oldIdx = Object.fromEntries([...both].sort((a, b) => lastRank[a] - lastRank[b]).map((sy, i) => [sy, i]));
     both.forEach((sy, i) => { if (!keep.has(sy)) moved[sy] = i < oldIdx[sy] ? 'up' : 'down'; });
-    html += ghHtml(sort === 'ext' ? 'By ext' : 'By change', rest.length, null, false, true) + rest.map(sy => rowHtml(sy, giOf(sy)).replace('</b>', moved[sy] ? `</b><i class="mv ${moved[sy]}">${MV_ARROW}</i>` : '</b>')).join('');
+    html += ghHtml(sort === 'ext' ? 'By ext' : sort === 'perp' ? 'By perp' : 'By change', rest.length, null, false, true) + rest.map(sy => rowHtml(sy, giOf(sy)).replace('</b>', moved[sy] ? `</b><i class="mv ${moved[sy]}">${MV_ARROW}</i>` : '</b>')).join('');
     lastSortRender = Date.now(); lastSortKey = sortKey; lastRank = Object.fromEntries(rest.map((sy, i) => [sy, i]));
   } else {
     const single = l.groups.length === 1, first = l.groups.findIndex(g => !g.auto);
@@ -3403,6 +3474,7 @@ function patchRows(withFlash = true) {
     chg.classList.toggle('up', c.chgCls === 'up'); chg.classList.toggle('down', c.chgCls === 'down');
     if (ext.innerHTML !== c.ext) { ext.innerHTML = c.ext; if (withFlash && c.ext) flash(ext, 'f-same'); }
     ext.classList.toggle('up', c.extCls === 'up'); ext.classList.toggle('down', c.extCls === 'down');
+    paintPerp(row.querySelector('.pp'), sym);
     // Earnings within a week: "3d" tag next to the ticker (filled on the day before and the day itself).
     const t = raw[sym]?.earnings_release_next_date, days = earningsDays(sym), tag = row.querySelector('.earn');
     const show = days != null && days >= 0 && days <= 7 && !reportedRecently(sym);   // a passed date TradingView hasn't rolled yet isn't upcoming
@@ -3528,7 +3600,7 @@ function renderQuotes() {
   if (Date.now() - lastSpark > 5000) { lastSpark = Date.now(); renderSentiment(); }
   document.body.classList.toggle('regular', regular);
   // In sorted view, re-order at most every 3 s and never under a finger or an open sheet.
-  if (syncExtCol() && state.sort === 'ext') renderRows();   // a quote's type just showed the list has no Ext column: re-sort by Chg%
+  if (syncExtCol() && state.sort) renderRows();   // the Ext / Perp column just came or went (a quote's type, market closed): re-sort
   else if (state.sort && Date.now() - lastSortRender > 3000 && !press && $('sheet').hidden) renderRows();
   else patchRows(true);
   if (!press) { updateEarnings(); updatePoints(); }
@@ -4031,6 +4103,7 @@ function openSettings() {
     ${[['alertSound', 'Alert sound', 'Alerts and buy / sell points. Rising for an upward cross, falling for a downward one.', 'alert'], ['followSound', 'Follow sound', 'Follow alerts, each time the pair moves.', 'follow']].map(([k, t, d, kind]) => `<div class="setrow snd"><span><b>${t}</b><small>${d}</small></span><select class="field" data-snd-key="${k}">${SOUNDS.map(x => `<option value="${x.id}"${defaultSound(kind) === x.id ? ' selected' : ''}>${x.name}</option>`).join('')}<option value="off"${defaultSound(kind) === 'off' ? ' selected' : ''}>Off</option></select><button class="ib" data-snd="1" title="Play upward">▲</button><button class="ib" data-snd="-1" title="Play downward">▼</button></div>`).join('')}
     <label class="setrow"><span><b>Own chart for all symbols</b><small>Draw every chart ourselves (TradingView data, Lightweight Charts) instead of the TradingView widget. Lighter and faster; no drawing tools or indicators.</small></span><input type="checkbox" id="ownAll"${state.ownChart ? ' checked' : ''}></label>
     ${altSettingsHtml()}
+    <label class="setrow"><span><b>Perp column on weekends</b><small>While the US market is closed (weekends, holidays), a Perp column shows each stock's perpetual on Binance / OKX / Bitget against the last close, where one exists. Only a hint: no alerts, not in sentiment.</small></span><input type="checkbox" id="perpOn"${perpCfg.on ? ' checked' : ''}></label>
     <div class="setrow ntf" id="ntfRow"><span><b>Notifications</b><small></small></span><button class="btn" data-ntf></button></div>
     <div class="about"><span>tv-watchlist v${APP_VERSION} · charts by <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></span><button class="btn link" data-act="reconnect">Reconnect quotes</button></div>`);
   renderSyncBox();
@@ -4049,6 +4122,7 @@ function openSettings() {
     }
     sysNotify('Test notification', 'Alerts will show like this.', state.symbol, true);
   });
+  $('perpOn').addEventListener('change', e => { perpCfg.on = e.target.checked; try { localStorage.setItem(PERP_KEY, JSON.stringify(perpCfg)); } catch (_) {} perpTick(); });
   $('ownAll').addEventListener('change', e => {
     state.ownChart = e.target.checked; save();
     if (!state.ownChart && !$('tv_chart').querySelector('iframe')) mountChart();

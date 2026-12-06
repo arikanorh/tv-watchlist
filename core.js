@@ -37,6 +37,27 @@
     return m < 240 || m >= 1200 ? 'night' : m < 570 ? 'pre' : m < 960 ? 'open' : 'post';
   }
 
+  // NYSE / Nasdaq full-day holidays (early closes not listed). Extend the list each year.
+  const US_HOLIDAYS = new Set([
+    '2026-01-01', '2026-01-19', '2026-02-16', '2026-04-03', '2026-05-25', '2026-06-19', '2026-07-03', '2026-09-07', '2026-11-26', '2026-12-25',
+    '2027-01-01', '2027-01-18', '2027-02-15', '2027-03-26', '2027-05-31', '2027-06-18', '2027-07-05', '2027-09-06', '2027-11-25', '2027-12-24',
+  ]);
+  const nyDate = (date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+  // No US session at all: the weekend (Fri 20:00 → Sun 20:00 ET) or an exchange holiday. A holiday closes from the evening
+  // before (20:00 ET, where its overnight session would start, since that session trades for the holiday's date) to 20:00
+  // ET on the day (the next trade date's overnight session).
+  function usClosed(date = new Date()) {
+    if (usPhase(date) === 'closed') return true;
+    const { m } = nyParts(date);
+    return m < 1200 ? US_HOLIDAYS.has(nyDate(date)) : US_HOLIDAYS.has(nyDate(new Date(+date + 12 * 3600000)));
+  }
+  // Weekend prices from stock perpetuals (BINANCE:NVDAUSDT.P …): a candidate counts only if its price sits within 25% of the
+  // stock's close, so a crypto token that happens to share the ticker (TE, NET…) is never shown as the stock.
+  const PERP_VENUES = ['BINANCE', 'OKX', 'BITGET'];
+  const perpCandidates = ticker => PERP_VENUES.map(v => `${v}:${ticker}USDT.P`);
+  const perpMatches = (close, perp) => close > 0 && perp > 0 && Math.abs(perp / close - 1) < 0.25;
+  const perpChange = (close, perp) => close > 0 && perp > 0 ? (perp / close - 1) * 100 : null;
+
   // ---- Notification text ----
   // One format for every alert (page notes, system notifications and the relay's push): title
   // "<TICKER> above|below|buy|sell <limit>", body "<TICKER> <price> <±change %>" (VIX above 88 / VIX 88.1 +5.2%); numbers
@@ -258,6 +279,7 @@
 
   const TVCore = {
     fmtPrice, fmtStep, short, niceStep, nyParts, usPhase, noteText,
+    US_HOLIDAYS, nyDate, usClosed, perpCandidates, perpMatches, perpChange,
     ALERT_KINDS, alertBucket, armed, crossed, armLine, wickOf, logNote, fireLine,
     followPair, followMove, followNote, followFire, followDue, oneFollow, checkLines,
     stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge,
