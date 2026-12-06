@@ -225,7 +225,10 @@ export class SyncRoom extends DurableObject {
         if (!Array.isArray(batch)) return json({ error: 'bad log' }, 400, cors);
         const add = batch.slice(0, 300).map(e => ({ ...e, at: now }));
         // also into Workers Logs (`ev: 'client'`), so client and relay events can be queried together on one timeline
-        for (const e of add) console.log({ ev: 'client', code, kind: e?.k, msg: e?.m, client: e?.c, device: e?.n, v: e?.v, t: e?.t ? new Date(e.t).toISOString() : null, d: e?.d });
+        // Routine info (socket open, chart loaded, sync merged) stays only in the room's own log; warnings, errors and
+        // fired alerts go to Workers Logs too, at most 30 a batch.
+        const keep = e => e && (e.k !== 'info' || /fired|note/.test(e.m || ''));
+        for (const e of add.filter(keep).slice(0, 30)) console.log({ ev: 'client', code, kind: e?.k, msg: e?.m, client: e?.c, device: e?.n, v: e?.v, t: e?.t ? new Date(e.t).toISOString() : null, d: e?.d });
         log = [...log, ...add].slice(-LOG_MAX);
         await this.ctx.storage.put('log', log);
         return json({ ok: true, n: log.length }, 200, cors);
@@ -381,12 +384,19 @@ export class SyncRoom extends DurableObject {
       try { const q = await scanPrices(list); for (const s in q || {}) log.src[s] = 'scanner'; return q; } catch (e) { log.errors.push('scan: ' + (e?.message || e)); return null; }
     };
     const [p1, bars] = await Promise.all([prices(syms), barsP]);
+    // Kept small: the per-symbol detail only where it matters (a line within 1 % of the price or a bar, no bars, an error),
+    // all symbols once an hour; every other check is one short line.
+    const full = new Date(now0).getUTCMinutes() === 0, near = (s, row) => (lines[s] || []).some(ln => armed(ln) && [row.p, row.hiSince, row.loSince].some(v => v != null && Math.abs(v - ln.p) <= Math.abs(ln.p) * 0.01));
+    let okBars = 0;
     for (const s of syms) {
       const b = bars[s], row = { p: p1?.[s] ?? null, src: log.src[s] || null, n: Array.isArray(b) ? b.length : 0 };
       if (row.n) { const L = b.filter(x => x[0] * 1000 >= Math.floor(since / 60000) * 60000); row.hi = Math.max(...b.map(x => x[1])); row.lo = Math.min(...b.map(x => x[2])); row.hiSince = L.length ? Math.max(...L.map(x => x[1])) : null; row.loSince = L.length ? Math.min(...L.map(x => x[2])) : null; row.lastBar = new Date(b[b.length - 1][0] * 1000).toISOString(); }
       if (bdiag.err?.[s]) row.err = bdiag.err[s];
-      log.bars[s] = row;
+      if (row.n) okBars++;
+      if (full || row.err || (last && !row.n) || row.p == null || near(s, row)) log.bars[s] = row;
     }
+    log.okBars = okBars; if (!Object.keys(log.bars).length) delete log.bars;
+    if (!log.errors.length) delete log.errors;
     delete log.src;
     Object.assign(log, { barsMs: bdiag.ms ?? null, barsTimeout: !!bdiag.timeout, barsFail: bdiag.fail || bdiag.closed || bdiag.wsError || null });
     if (!p1) { log.result = 'no prices'; console.log(log); return; }
