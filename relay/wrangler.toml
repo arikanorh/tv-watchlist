@@ -10,3 +10,9 @@ class_name = "SyncRoom"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["SyncRoom"]
+
+# Workers Logs: console.log lines (structured objects: ev 'check' / 'follow' / 'client') and invocations, queryable in the
+# dashboard and the observability API. Kept here so a deploy from Actions doesn't switch the dashboard setting off.
+[observability]
+enabled = true
+head_sampling_rate = 1
