@@ -8,6 +8,8 @@ import { DurableObject } from 'cloudflare:workers';
 import TVCore from '../core.js';
 const { nyParts, usPhase, noteText: pushText, alertBucket, armed, crossed, wickOf, checkLines } = TVCore;
 
+// The Finnhub key: worker secret FINNHUB_KEY, or FINNHUB_API_KEY (the name it was added under on 6 Dec 2026).
+const fhKey = env => env.FINNHUB_KEY || env.FINNHUB_API_KEY || '';
 const UPSTREAM = 'https://data.tradingview.com/socket.io/websocket?from=chart%2F&type=chart';
 // Only these page origins may use the relay (plus private-LAN dev servers, e.g. a phone on the same Wi-Fi).
 const LAN_ORIGIN = /^http:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+(:\d+)?$/;
@@ -379,7 +381,7 @@ export class SyncRoom extends DurableObject {
       let p = null; try { p = await livePrices(list); } catch (e) { log.errors.push('live: ' + (e?.message || e)); }
       for (const s of list) if (p?.[s] != null) log.src[s] = 'tv';
       const miss = list.filter(s => p?.[s] == null);
-      if (miss.length && this.env.FINNHUB_KEY) { try { const f = await finnhubPrices(miss, this.env.FINNHUB_KEY); for (const s in f) log.src[s] = 'finnhub'; p = { ...f, ...(p || {}) }; } catch (e) { log.errors.push('finnhub: ' + (e?.message || e)); } }
+      if (miss.length && fhKey(this.env)) { try { const f = await finnhubPrices(miss, fhKey(this.env)); for (const s in f) log.src[s] = 'finnhub'; p = { ...f, ...(p || {}) }; } catch (e) { log.errors.push('finnhub: ' + (e?.message || e)); } }
       if (p && Object.keys(p).length) return p;
       try { const q = await scanPrices(list); for (const s in q || {}) log.src[s] = 'scanner'; return q; } catch (e) { log.errors.push('scan: ' + (e?.message || e)); return null; }
     };
@@ -528,7 +530,7 @@ export default {
       if (!allowed(origin, env)) return new Response('forbidden', { status: 403 });
       const cors = { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' };
       if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-      const key = env.FINNHUB_KEY;
+      const key = fhKey(env);
       if (!key) return new Response(JSON.stringify({ error: 'FINNHUB_KEY not set' }), { status: 503, headers: { ...cors, 'Content-Type': 'application/json' } });
       if (url.pathname === '/finnhub/ws') {
         if (request.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426, headers: cors });
