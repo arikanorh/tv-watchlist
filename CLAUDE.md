@@ -14,7 +14,7 @@ Where to read more:
 | `README.md` | Feature overview, the five TradingView data channels with "if it breaks" notes, tricks worth knowing. Keep it current when a channel or trick changes. |
 | `index.html` | The whole app: CSS, markup, JS (~4200 lines). Main deliverable. |
 | `core.js` | Logic shared by the page and the relay, one copy: alert / point / follow firing, `noteText`, `usPhase`, `fmtPrice`, the three-way `syncMerge`. Pure; the page loads `core.js?v=<APP_VERSION>` (global `TVCore`), the worker imports it. |
-| `test/` | `node --test`, no dependencies (alerts, merge, wiring). Run by `.github/workflows/test.yml`. |
+| `test/` | `node --test`, no dependencies (alerts, merge, wiring, relay alarm end to end with fakes). Run by `.github/workflows/test.yml`. |
 | `sw.js` | Service worker: instant start from cache (see Versioning). |
 | `manifest.webmanifest`, `icons/` | PWA (iOS home screen, standalone) and favicons (`icon-32`, `icon-192`). `background_color` = dock color. |
 | `relay/worker.js` | Cloudflare Worker: relays the TradingView quote websocket for non-localhost origins, proxies `/search`, keeps synced lists in a `SyncRoom` Durable Object per code (`/state/<code>` REST, `/sync/<code>` websocket push; legacy KV `tv-watchlist-sync` is read once), Web Push per code (`/push/<code>`) with a server-side alert check while no device is connected. |

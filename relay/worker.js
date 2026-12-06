@@ -375,15 +375,18 @@ export class SyncRoom extends DurableObject {
     const now0 = Date.now(), last = await this.ctx.storage.get('checkAt'), since = Math.max(last || now0, now0 - 5 * 60000);
     await this.ctx.storage.put('checkAt', now0);
     // one structured log line per check (Workers Logs, `ev: 'check'`): prices and their source, bars per symbol, swallowed errors
-    const log = { ev: 'check', syms: syms.length, since: last ? new Date(since).toISOString() : null, src: {}, errors: [], bars: {} }, bdiag = {};
-    const barsP = last ? minuteBars(syms, 6, bdiag).catch(e => { log.errors.push('bars: ' + (e?.message || e)); return {}; }) : Promise.resolve({});
+    const log = { ev: 'check', syms: syms.length, since: last ? new Date(since).toISOString() : null, bars: {} }, bdiag = {};
+    // kept outside `log`: prices() runs again after the follow debounce (6 Dec 2026 v19.6–19.10: `delete log.src` made that
+    // second call throw, so a crossed follow pair never fired)
+    const src = {}, errs = [];
+    const barsP = last ? minuteBars(syms, 6, bdiag).catch(e => { errs.push('bars: ' + (e?.message || e)); return {}; }) : Promise.resolve({});
     const prices = async list => {
-      let p = null; try { p = await livePrices(list); } catch (e) { log.errors.push('live: ' + (e?.message || e)); }
-      for (const s of list) if (p?.[s] != null) log.src[s] = 'tv';
+      let p = null; try { p = await livePrices(list); } catch (e) { errs.push('live: ' + (e?.message || e)); }
+      for (const s of list) if (p?.[s] != null) src[s] = 'tv';
       const miss = list.filter(s => p?.[s] == null);
-      if (miss.length && fhKey(this.env)) { try { const f = await finnhubPrices(miss, fhKey(this.env)); for (const s in f) log.src[s] = 'finnhub'; p = { ...f, ...(p || {}) }; } catch (e) { log.errors.push('finnhub: ' + (e?.message || e)); } }
+      if (miss.length && fhKey(this.env)) { try { const f = await finnhubPrices(miss, fhKey(this.env)); for (const s in f) src[s] = 'finnhub'; p = { ...f, ...(p || {}) }; } catch (e) { errs.push('finnhub: ' + (e?.message || e)); } }
       if (p && Object.keys(p).length) return p;
-      try { const q = await scanPrices(list); for (const s in q || {}) log.src[s] = 'scanner'; return q; } catch (e) { log.errors.push('scan: ' + (e?.message || e)); return null; }
+      try { const q = await scanPrices(list); for (const s in q || {}) src[s] = 'scanner'; return q; } catch (e) { errs.push('scan: ' + (e?.message || e)); return null; }
     };
     const [p1, bars] = await Promise.all([prices(syms), barsP]);
     // Kept small: the per-symbol detail only where it matters (a line within 1 % of the price or a bar, no bars, an error),
@@ -391,7 +394,7 @@ export class SyncRoom extends DurableObject {
     const full = new Date(now0).getUTCMinutes() === 0, near = (s, row) => (lines[s] || []).some(ln => armed(ln) && [row.p, row.hiSince, row.loSince].some(v => v != null && Math.abs(v - ln.p) <= Math.abs(ln.p) * 0.01));
     let okBars = 0;
     for (const s of syms) {
-      const b = bars[s], row = { p: p1?.[s] ?? null, src: log.src[s] || null, n: Array.isArray(b) ? b.length : 0 };
+      const b = bars[s], row = { p: p1?.[s] ?? null, src: src[s] || null, n: Array.isArray(b) ? b.length : 0 };
       if (row.n) { const L = b.filter(x => x[0] * 1000 >= Math.floor(since / 60000) * 60000); row.hi = Math.max(...b.map(x => x[1])); row.lo = Math.min(...b.map(x => x[2])); row.hiSince = L.length ? Math.max(...L.map(x => x[1])) : null; row.loSince = L.length ? Math.min(...L.map(x => x[2])) : null; row.lastBar = new Date(b[b.length - 1][0] * 1000).toISOString(); }
       if (bdiag.err?.[s]) row.err = bdiag.err[s];
       if (row.n) okBars++;
@@ -399,8 +402,7 @@ export class SyncRoom extends DurableObject {
       if (full || row.err || (last && !row.n && !shut) || (row.p == null && !shut) || near(s, row)) log.bars[s] = row;
     }
     log.okBars = okBars; if (!Object.keys(log.bars).length) delete log.bars;
-    if (!log.errors.length) delete log.errors;
-    delete log.src;
+    if (errs.length) log.errors = [...errs];
     Object.assign(log, { barsMs: bdiag.ms ?? null, barsTimeout: !!bdiag.timeout, barsFail: bdiag.fail || bdiag.closed || bdiag.wsError || null });
     if (!p1) { log.result = 'no prices'; console.log(log); return; }
     // alerts / points now, and which follow lines are crossed
