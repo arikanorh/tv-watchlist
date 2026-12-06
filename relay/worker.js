@@ -395,7 +395,8 @@ export class SyncRoom extends DurableObject {
       if (row.n) { const L = b.filter(x => x[0] * 1000 >= Math.floor(since / 60000) * 60000); row.hi = Math.max(...b.map(x => x[1])); row.lo = Math.min(...b.map(x => x[2])); row.hiSince = L.length ? Math.max(...L.map(x => x[1])) : null; row.loSince = L.length ? Math.min(...L.map(x => x[2])) : null; row.lastBar = new Date(b[b.length - 1][0] * 1000).toISOString(); }
       if (bdiag.err?.[s]) row.err = bdiag.err[s];
       if (row.n) okBars++;
-      if (full || row.err || (last && !row.n) || row.p == null || near(s, row)) log.bars[s] = row;
+      const shut = US_EX.has(s.split(':')[0]) && usPhase() === 'closed';   // no bars asked for: not news
+      if (full || row.err || (last && !row.n && !shut) || (row.p == null && !shut) || near(s, row)) log.bars[s] = row;
     }
     log.okBars = okBars; if (!Object.keys(log.bars).length) delete log.bars;
     if (!log.errors.length) delete log.errors;
