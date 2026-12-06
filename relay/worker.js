@@ -6,7 +6,7 @@
 import { DurableObject } from 'cloudflare:workers';
 // Alert checking, follow pairs, note text and formatting are shared with the page (../core.js; wrangler bundles it).
 import TVCore from '../core.js';
-const { nyParts, usPhase, noteText: pushText, alertBucket, armed, crossed, checkLines } = TVCore;
+const { nyParts, usPhase, noteText: pushText, alertBucket, armed, crossed, wickOf, checkLines } = TVCore;
 
 const UPSTREAM = 'https://data.tradingview.com/socket.io/websocket?from=chart%2F&type=chart';
 // Only these page origins may use the relay (plus private-LAN dev servers, e.g. a phone on the same Wi-Fi).
@@ -106,6 +106,46 @@ async function livePrices(syms) {
     if (night) { const b = raw[boats(s)]; if (b?.lp != null && b.lp_time >= since(1200) && !NON_EQUITY.has(r.type))   /* tonight's print only: a holiday night keeps the previous night's */ { out[s] = b.lp; dayChg[s] = (b.lp - r.lp) / r.lp * 100; } else if (r.rtc != null && fresh(r.rtc_time, 960)) { out[s] = r.rtc; dayChg[s] = r.rchp; } continue; }
     if (r.rtc != null && fresh(r.rtc_time, ph === 'pre' ? 240 : 960)) { out[s] = r.rtc; dayChg[s] = r.rchp; }
   }
+  return out;
+}
+// The last few 1-minute bars per symbol ([[time s, high, low], …]) from one short chart session on the same websocket, so
+// the check also sees wicks between its one-a-minute prices (`wickOf` in core.js). US stocks: the session the price comes
+// from (regular / extended in pre / post / 24h overnight with the Blue Ocean bars), nothing when closed. 8 s cap; a symbol
+// without bars just keeps the snapshot check.
+async function minuteBars(syms, n = 6) {
+  const ph = usPhase(), list = syms.filter(s => !(US_EX.has(s.split(':')[0]) && ph === 'closed')).slice(0, 40);
+  if (!list.length) return {};
+  const up = await fetch(UPSTREAM, { headers: { Upgrade: 'websocket', Origin: 'https://www.tradingview.com' } });
+  const ws = up.webSocket; if (!ws) return {};
+  ws.accept();
+  const out = {}, done = new Set(), frame = o => { const j = JSON.stringify(o); return '~m~' + j.length + '~m~' + j; };
+  const sess = s => !US_EX.has(s.split(':')[0]) ? 'extended' : ph === 'open' ? 'regular' : ph === 'night' ? '24h' : 'extended';
+  await new Promise(res => {
+    const end = setTimeout(res, 8000), fin = () => { clearTimeout(end); res(); };
+    ws.addEventListener('message', e => {
+      for (const part of String(e.data).split(/~m~\d+~m~/).filter(Boolean)) {
+        if (part.startsWith('~h~')) { try { ws.send('~m~' + part.length + '~m~' + part); } catch (_) {} continue; }
+        let m; try { m = JSON.parse(part); } catch (_) { continue; }
+        const i = +String(m.p?.[0] || '').slice(3); if (!(i >= 0) || !list[i]) continue;
+        if (m.m === 'timescale_update' || m.m === 'du') {
+          const bs = m.p[1]?.ser?.s; if (!Array.isArray(bs)) continue;
+          const L = out[list[i]] || (out[list[i]] = []);
+          for (const b of bs) { const v = b?.v; if (!Array.isArray(v)) continue; const k = L.findIndex(x => x[0] === v[0]); const row = [v[0], v[2], v[3]]; if (k >= 0) L[k] = row; else L.push(row); }
+        }
+        if (['series_completed', 'symbol_error', 'series_error', 'critical_error'].includes(m.m)) done.add(i);
+      }
+      if (done.size >= list.length) fin();
+    });
+    ws.addEventListener('close', fin); ws.addEventListener('error', fin);
+    ws.send(frame({ m: 'set_auth_token', p: ['unauthorized_user_token'] }));
+    list.forEach((s, i) => {
+      const cs = 'cs_' + i;
+      for (const o of [{ m: 'chart_create_session', p: [cs, ''] },
+        { m: 'resolve_symbol', p: [cs, 'sym', '={"symbol":' + JSON.stringify(s) + ',"adjustment":"splits","session":"' + sess(s) + '"}'] },
+        { m: 'create_series', p: [cs, 'ser', 's1', 'sym', '1', n, ''] }]) ws.send(frame(o));
+    });
+  });
+  try { ws.close(1000, 'done'); } catch (_) {}
   return out;
 }
 // Prices from TradingView's scanner (US stocks there are 15 min delayed; VIX, crypto, FX, yields are live) — fallback when
@@ -312,7 +352,7 @@ export class SyncRoom extends DurableObject {
     if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
   }
   // The single place alerts are checked (since v17.8 the app no longer fires them when it has a sync code): once a minute
-  // while anything is armed, on live prices. Alerts / points fire at once; a crossed follow pair waits 5 s and fires on the
+  // while anything is armed, on live prices plus the 1-minute bars' high / low since the previous check (wicks). Alerts / points fire at once; a crossed follow pair waits 5 s and fires on the
   // price then (the crossed line even if it's back inside). Notes go into the doc (devices show them) and out as push.
   async alarm() {
     const d0 = await this.ctx.storage.get('doc'), lines = d0?.lines || {};
@@ -320,6 +360,10 @@ export class SyncRoom extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
     const bucket = alertBucket(); if (bucket === (await this.ctx.storage.get('checkBucket'))) return;   // once a minute
     await this.ctx.storage.put('checkBucket', bucket);
+    // wicks since the previous check (at most 5 min back) count too: 1-minute bars' high / low (`wickOf`)
+    const now0 = Date.now(), last = await this.ctx.storage.get('checkAt'), since = Math.max(last || now0, now0 - 5 * 60000);
+    await this.ctx.storage.put('checkAt', now0);
+    const barsP = last ? minuteBars(syms).catch(() => ({})) : Promise.resolve({});
     const prices = async list => {
       let p = null; try { p = await livePrices(list); } catch (_) {}
       const miss = list.filter(s => p?.[s] == null);
@@ -327,13 +371,13 @@ export class SyncRoom extends DurableObject {
       if (p && Object.keys(p).length) return p;
       try { return await scanPrices(list); } catch (_) { return null; }
     };
-    const p1 = await prices(syms); if (!p1) return;
+    const [p1, bars] = await Promise.all([prices(syms), barsP]); if (!p1) return;
     // alerts / points now, and which follow lines are crossed
     let d = await this.ctx.storage.get('doc'); if (!d) return;
     let next = structuredClone(d);
     const hitIds = new Set(), csyms = new Set(), chg = sym => dayChg[sym];
-    for (const [sym, L] of Object.entries(next.lines || {})) { const p = p1[sym]; if (p == null || !Array.isArray(L)) continue; for (const ln of L) if (ln.k === 'follow' && armed(ln) && crossed(ln, p)) { hitIds.add(ln.id); csyms.add(sym); } }
-    if (checkLines(next, p1, { only: 'other', chg })) await this.commit(d, next);
+    for (const [sym, L] of Object.entries(next.lines || {})) { const p = p1[sym]; if (p == null || !Array.isArray(L)) continue; for (const ln of L) if (ln.k === 'follow' && armed(ln) && (crossed(ln, p) || wickOf(ln, bars[sym], since) != null)) { hitIds.add(ln.id); csyms.add(sym); } }
+    if (checkLines(next, p1, { only: 'other', chg, bars, since })) await this.commit(d, next);
     // follow: 5 s debounce on the crossed symbols, then the pairs (and notes whose quiet period ended)
     let p2 = p1;
     if (hitIds.size) { await sleep(5000); const q = await prices([...csyms]); p2 = { ...p1, ...(q || {}) }; }

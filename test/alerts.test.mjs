@@ -226,3 +226,42 @@ test('usPhase follows New York time, DST included', () => {
   assert.equal(alertBucket(T0 + 59999), alertBucket(T0));
   assert.equal(alertBucket(T0 + 60000), alertBucket(T0) + 1);
 });
+
+// ---- Wicks between checks (6 Dec 2026: ETH wicked above a follow line for under a minute, no note) ----
+const { wickOf } = TVCore;
+const S = ms => ms / 1000;   // bar times are seconds
+
+test('armLine records when the line was armed', () => {
+  assert.equal(armLine({ p: 100, k: 'alert' }, 90, T0).ar, T0);
+  assert.equal('ar' in armLine({ p: 100, ar: T0 }, 90, T0), false, 'a plain line has no arm time');
+});
+
+test('wickOf: the extreme past the line in bars since the previous check', () => {
+  const up = alert(100, 1), dn = alert(90, -1);
+  const bars = [[S(T0 - 2 * MIN), 101, 95], [S(T0), 100.5, 89], [S(T0 + MIN), 99, 92]];
+  assert.equal(wickOf(up, bars, T0 + 10000), 100.5, 'the bar of the previous check counts, older ones not');
+  assert.equal(wickOf(dn, bars, T0 + 10000), 89);
+  assert.equal(wickOf(up, bars, T0 + MIN), null, 'nothing past the line since then');
+  assert.equal(wickOf(up, bars, null), null, 'no previous check: no wicks');
+  assert.equal(wickOf(alert(100, 1, { ar: T0 + 5000 }), bars, T0 - 5 * MIN), null, 'not the minute it was armed in, nor before');
+  assert.equal(wickOf(alert(100, 1, { hit: 1 }), bars, T0), null, 'fired lines are passive');
+});
+
+test('checkLines fires an alert on a wick at its extreme, the price back below', () => {
+  const doc = { lines: { 'BINANCE:ETHUSDT': [alert(1450.38, 1)] } };
+  const bars = { 'BINANCE:ETHUSDT': [[S(T0), 1440, 1420], [S(T0 + MIN), 1455.2, 1425]] };
+  assert.equal(checkLines(doc, { 'BINANCE:ETHUSDT': 1428.91 }, { now: T0 + 2 * MIN }), 0, 'the snapshot alone misses it');
+  assert.equal(checkLines(doc, { 'BINANCE:ETHUSDT': 1428.91 }, { now: T0 + 2 * MIN, bars, since: T0 + 30000 }), 1);
+  const ln = doc.lines['BINANCE:ETHUSDT'][0];
+  assert.equal(ln.at, 1455.2);
+  assert.equal(doc.notifLog[0].px, 1455.2);
+});
+
+test('a wick through a follow line re-centres the pair on that level at the current price', () => {
+  const doc = { lines: { 'BINANCE:ETHUSDT': pair(1400.38, 50) } };
+  const bars = { 'BINANCE:ETHUSDT': [[S(T0 + MIN), 1455.2, 1425]] };
+  assert.equal(checkLines(doc, { 'BINANCE:ETHUSDT': 1428.91 }, { now: T0 + 2 * MIN, bars, since: T0 }), 1);
+  assert.deepEqual(doc.lines['BINANCE:ETHUSDT'].map(x => [x.p, x.d]), [[1400.38, -1], [1500.38, 1]]);
+  assert.equal(doc.notifLog[0].kind, 'follow');
+  assert.equal(doc.notifLog[0].lvl, 1450.38);
+});

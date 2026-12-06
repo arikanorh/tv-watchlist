@@ -66,12 +66,30 @@
   const armed = ln => !!(ln && ln.k && !ln.hit && ln.d);
   const crossed = (ln, p) => ln.d > 0 ? p >= ln.p : p <= ln.p;
   // (Re)arm a line against the current price p: it waits for the crossing away from where the price is now (no price:
-  // upward). Clears a previous fire. A plain line (no kind) has nothing to wait for.
-  function armLine(ln, p) {
+  // upward). Clears a previous fire. A plain line (no kind) has nothing to wait for. `ar` = when it was armed (ms), so a
+  // wick from before that minute (bar high / low, `wickOf`) can't fire it.
+  function armLine(ln, p, now = Date.now()) {
     delete ln.hit; delete ln.ack; delete ln.at;
-    if (!ln.k) { delete ln.d; return ln; }
-    ln.d = p == null || p <= ln.p ? 1 : -1;
+    if (!ln.k) { delete ln.d; delete ln.ar; return ln; }
+    ln.d = p == null || p <= ln.p ? 1 : -1; ln.ar = now;
     return ln;
+  }
+  // Wicks between two checks: the checks see one price a minute, so a spike through a line that is back inside by the next
+  // check would never fire (6 Dec 2026: ETH wicked above a follow line at 1,450.38 for under a minute, no note). bars =
+  // [[time s, high, low], …] of 1-minute bars; only bars from the minute of the previous check (`since`, ms) on count, and
+  // not the minute the line was armed in (`ar`: that bar may hold prices from before). Returns the extreme past the line
+  // (high for an up line, low for a down one) or null.
+  const MIN_MS = 60000;
+  function wickOf(ln, bars, since) {
+    if (!Array.isArray(bars) || since == null || !armed(ln)) return null;
+    const from = Math.max(Math.floor(since / MIN_MS) * MIN_MS, ln.ar ? (Math.floor(ln.ar / MIN_MS) + 1) * MIN_MS : 0);
+    let x = null;
+    for (const b of bars) {
+      if (!Array.isArray(b) || b[0] * 1000 < from) continue;
+      const v = ln.d > 0 ? b[1] : b[2]; if (typeof v !== 'number' || !isFinite(v)) continue;
+      if (x == null || (ln.d > 0 ? v > x : v < x)) x = v;
+    }
+    return x != null && crossed(ln, x) ? x : null;
   }
   // Notification history (doc.notifLog, newest first, `max` kept): every note once, by key. Plain text only (it syncs).
   function logNote(doc, e, max = 100) {
@@ -148,20 +166,24 @@
   // One check of every armed line against `prices` (sym → price). Mutates doc: hits, follow moves, notifLog entries.
   // only: 'follow' (pairs + their quiet-period notes) or 'other' (alerts, buy / sell points); both when left out.
   // force: follow line ids crossed 5 s ago (debounce) that fire on this price even when it is back inside (re-centred on
-  // that level), unless their pair already fired here. Returns how many lines fired / notes were sent.
-  function checkLines(doc, prices, { only, force, now, chg } = {}) {
+  // that level), unless their pair already fired here. bars / since: 1-minute bars per symbol and the previous check's
+  // time (`wickOf`): a line a wick crossed since then counts as crossed — an alert / point fires at the wick's extreme, a
+  // follow pair re-centres on the crossed level at the current price. Returns how many lines fired / notes were sent.
+  function checkLines(doc, prices, { only, force, now, chg, bars, since } = {}) {
     const ctx = { now: now != null ? now : Date.now(), chg };
     if (!Array.isArray(doc.notifLog)) doc.notifLog = [];
     let fired = only === 'other' ? 0 : followDue(doc, ctx).length;
     const movedG = new Set();
     for (const [sym, lines] of Object.entries(doc.lines || {})) {
       const p = prices[sym]; if (p == null || !Array.isArray(lines)) continue;
-      const cand = lines.filter(ln => armed(ln) && crossed(ln, p));
+      const wick = new Map();
+      if (bars && bars[sym]) for (const ln of lines) { if (armed(ln) && !crossed(ln, p)) { const x = wickOf(ln, bars[sym], since); if (x != null) wick.set(ln, x); } }
+      const cand = lines.filter(ln => armed(ln) && (crossed(ln, p) || wick.has(ln)));
       for (const ln of lines) if (force && force.has(ln.id) && ln.k === 'follow' && !cand.some(x => x.g === ln.g)) cand.push(ln);   // back inside: still the crossed line
       for (const ln of cand) {
         if (only && (only === 'follow') !== (ln.k === 'follow')) continue;
         if (ln.k === 'follow') { if (movedG.has(ln.g)) continue; movedG.add(ln.g); followFire(doc, sym, ln, p, ctx); }
-        else fireLine(doc, sym, ln, p, ctx);
+        else fireLine(doc, sym, ln, wick.has(ln) ? wick.get(ln) : p, ctx);
         fired++;
       }
     }
@@ -236,7 +258,7 @@
 
   const TVCore = {
     fmtPrice, fmtStep, short, niceStep, nyParts, usPhase, noteText,
-    ALERT_KINDS, alertBucket, armed, crossed, armLine, logNote, fireLine,
+    ALERT_KINDS, alertBucket, armed, crossed, armLine, wickOf, logNote, fireLine,
     followPair, followMove, followNote, followFire, followDue, oneFollow, checkLines,
     stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge,
   };
