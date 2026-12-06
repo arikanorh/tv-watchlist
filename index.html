@@ -113,6 +113,7 @@
   .row .stl { display: none; flex-shrink: 0; width: 13px; height: 13px; background: var(--pre); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center / contain no-repeat; }
   [data-alt]::after { content: attr(data-alt); display: inline-block; margin-left: 4px; padding: 0 3px; border-radius: 3px; font-size: 9px; font-weight: 700; line-height: 13px; vertical-align: 1px; color: var(--bg); background: var(--accent); }   /* official feed: F = Finnhub, B = Binance */
   body.regular .row.delayed .px::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; position: relative; top: -1px; }   /* delayed feed in the regular session (Ext hidden): a grey dot before Last; otherwise the Ext dot turns grey */
+  .row.cached .px, .row.cached .chg, .row.cached .ext, .pin.cached .l2, body.qcached small[data-lv], body.qcached #hlPct, body.qcached #lhPct, body.qcached #hsPx, body.qcached #hsChg { opacity: .5; }   /* cold start: last session's saved quote, not live yet */
   .row.stale .stl { display: block; } .row.stale .px, .row.stale .chg, .row.stale .ext { opacity: .35; text-decoration: line-through; text-decoration-thickness: 1px; }
   .row .sym b { flex-shrink: 0; font-weight: 600; white-space: nowrap; }   /* the ticker never shrinks; tags after it get clipped first */
   /* sorted view: a short-lived arrow next to a ticker that moved up / down since the last re-order */
@@ -218,6 +219,7 @@
   #ownChart.rsimax .hrays, #ownChart.rsimax .hilo, #ownChart.rsimax .plabel, #ownChart.rsimax .xlabel, #ownChart.rsimax .emk, #ownChart.rsimax .sessbg, #ownChart.rsimax .meas { display: none !important; }
   .sessbg i.pre { background: rgba(247, 166, 0, .07); } .sessbg i.post { background: rgba(41, 98, 255, .08); } .sessbg i.night { background: rgba(156, 39, 176, .09); }
   #ownChart .tv-lightweight-charts { position: relative; z-index: 2; }   /* the library's container above the shading, below our label */
+  #ownChart.cached .plabel { opacity: .5; }   /* bars from the device cache until the live history arrives */
   .plabel { position: absolute; right: 0; z-index: 3; display: flex; flex-direction: column; padding: 2px 0 2px 6px; border-radius: 4px 0 0 4px; font-size: 11px; line-height: 14px; color: #fff; background: #f23645; font-variant-numeric: tabular-nums; pointer-events: none; box-sizing: border-box; }
   .plabel.up { background: #089981; }
   .xlabel { position: absolute; right: 0; z-index: 4; height: 18px; padding-left: 6px; border-radius: 4px 0 0 4px; box-sizing: border-box; font-size: 11px; line-height: 18px; font-weight: 600;
@@ -907,10 +909,10 @@
 </div>
 <div id="feeders" aria-hidden="true"></div>
 
-<script src="https://s3.tradingview.com/tv.js"></script>
-<script src="core.js?v=19.8"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
+<script src="core.js?v=19.9"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.8';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.9';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1304,6 +1306,7 @@ function pruneHistory(arr, now) {
 // Benchmarks drawn faintly behind every sentiment chart; sampled like the lists, stored under "@<symbol>".
 const BENCH = [['SKILLING:US100', 'US100'], ['SKILLING:SPX500', 'SPX']];
 function sampleHistory() {
+  if (!qLiveAt && qCached.size) return;   // only the saved quotes so far (cold start): not today's history
   const now = Date.now(); let changed = false;
   const series = [...state.lists.map(l => [l.id, listValue(l)]), ...BENCH.map(([sym]) => ['@' + sym, quotes[sym]?.c])];
   for (const [key, v] of series) {
@@ -1475,6 +1478,7 @@ function wsSync() {
 }
 let renderTimer = null;
 function onQuote(sym, v) {
+  if (qCached.size && qCached.has(sym) && Object.keys(v).length) { qCached.delete(sym); qLiveAt = qLiveAt || Date.now(); }   // a live answer replaces the saved one
   const r = raw[sym] = Object.assign(raw[sym] || {}, v);
   if (r.lp == null) return;
   // Extended session: pre-market (amber), post-market (blue), overnight via BOATS (purple).
@@ -1492,6 +1496,32 @@ function onQuote(sym, v) {
   if (now - lastPulse > 1500) { lastPulse = now; const t = $('tick'); t.classList.remove('pulse'); void t.offsetWidth; t.classList.add('pulse'); }
   if (!renderTimer) renderTimer = setTimeout(() => { renderTimer = null; renderQuotes(); }, 250);
 }
+// Cold start from cache: the last quotes are saved on the device (going to the background, closing, every 30 s) and shown
+// at boot before the socket is up, faded (row class `cached`, tooltip with the save time) until each symbol's first live
+// answer. Cached prices never fire alerts and don't enter the sentiment history.
+const QCACHE_KEY = 'tvwl.quotes.v1', qCached = new Set();
+let qLiveAt = 0, qCacheAt = 0, qSavedData = 0;
+function saveQuoteCache() {
+  if (!lastData || lastData === qSavedData) return;   // nothing new since the last save (or nothing live yet: keep the old file)
+  const keep = {}, want = new Set(allSymbols());
+  for (const k in raw) if (want.has(k) || k.startsWith('BOATS:')) { const { business_description, ...r } = raw[k]; keep[k] = r; }
+  try { localStorage.setItem(QCACHE_KEY, JSON.stringify({ at: lastData, raw: keep, ext: extFill })); qSavedData = lastData; } catch (_) {}
+}
+function loadQuoteCache() {
+  let c; try { c = JSON.parse(localStorage.getItem(QCACHE_KEY)); } catch (_) {}
+  if (!c?.raw) return;
+  qCacheAt = c.at || 0;
+  Object.assign(extFill, c.ext || {});
+  for (const k in c.raw) if (k.startsWith('BOATS:')) raw[k] = c.raw[k];
+  for (const sym of allSymbols()) if (c.raw[sym]?.lp != null && raw[sym]?.lp == null) { qCached.add(sym); raw[sym] = c.raw[sym]; onQuote(sym, {}); }
+  clearTimeout(renderTimer); renderTimer = null;
+  document.body.classList.toggle('qcached', qCached.size > 0);
+  if (qCached.size) $('tickTime').textContent = new Date(qCacheAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+}
+const qIsCached = sym => qCached.has(sym) && !altLive(sym);
+setInterval(saveQuoteCache, 30000);
+window.addEventListener('pagehide', saveQuoteCache);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveQuoteCache(); });
 // Watchdog: the socket can stay open (heartbeats keep coming) while quote data silently stops. Crypto in the lists
 // ticks around the clock, so 30 s without any quote means the session is stuck: reconnect.
 setInterval(() => {
@@ -1763,6 +1793,8 @@ function mountChart() {
   });
   if (useOwn(state.symbol)) showOwnChart(state.symbol); else document.querySelector('.charea').classList.add('widget');
 }
+// tv.js loads async: if it arrives after boot, mount the widget then (the own chart doesn't need it).
+window.tvjsReady = () => { if (!state.ownChart && !$('tv_chart').hasChildNodes()) mountChart(); };
 const useOwn = sym => !!state.ownChart || noChart(sym);   // setting: our chart for every symbol (local, not synced)
 function showSymbol() {
   if (useOwn(state.symbol)) showOwnChart(state.symbol);
@@ -1852,12 +1884,37 @@ async function showOwnChart(sym) {
 }
 const ownBusy = () => { const el = $('cload'); if (!el) return; el.hidden = !(own.active && (!own.loaded || own.loadingMore)); if (own.chart) el.style.right = (own.chart.priceScale('right').width() + 8) + 'px'; };   // spinner at the plot's right edge, left of the price axis
 function hideOwnChart() { own.active = false; own.want = null; $('ownChart').hidden = true; document.querySelector('.charea').classList.add('widget'); ownBusy(); }
+// Cold start from cache: the last 300 bars of the recent (symbol, interval, session) series are kept on the device and drawn
+// at once while the socket connects (spinner on, label faded: #ownChart.cached); the first live history replaces them.
+const BARS_KEY = 'tvwl.bars.v1', BARS_KEEP = 6;
+const ownSession = sym => { const want = chartOpts().session; return want === '24h' && !US_EX.has(sym.split(':')[0]) ? 'extended' : want; };
+const barsKey = (sym, iv) => [sym, iv, ownSession(sym), new Date().getTimezoneOffset()].join('|');
+const barsRead = () => { try { return JSON.parse(localStorage.getItem(BARS_KEY)) || []; } catch (_) { return []; } };
+function saveBars() {
+  if (!own.loaded || !own.data?.length || !own.want || own.cached) return;
+  const k = barsKey(own.want.sym, own.want.iv), list = barsRead().filter(e => e.k !== k);
+  list.unshift({ k, at: Date.now(), bars: own.data.slice(-300) });
+  try { localStorage.setItem(BARS_KEY, JSON.stringify(list.slice(0, BARS_KEEP))); } catch (_) {}
+}
+function ownFromCache(sym, iv) {
+  const k = barsKey(sym, iv), e = own.series && !own.loaded && own.cachedKey !== k && barsRead().find(x => x.k === k);
+  if (!e?.bars?.length) return;
+  own.intraday = /^\d+$/.test(iv); own.chart.applyOptions({ timeScale: { timeVisible: own.intraday } });
+  own.series.setData(e.bars); own.vol.setData(chartOpts().volume ? e.bars.map(volBar) : []);
+  own.data = e.bars; own.last = e.bars[e.bars.length - 1]; own.cached = true; own.cachedKey = k;
+  $('ownChart').classList.add('cached'); ownSma(true); ownCountdown(); ownBusy();
+}
+window.addEventListener('pagehide', saveBars);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveBars(); });
 // Ask the socket for a series; the answer is matched by session id so stale replies are ignored.
 function ownRequest(sym, iv) {
+  saveBars();   // the series on screen (with its live bars), before it's replaced
   own.want = { sym, iv };
-  if (!own.ws || own.ws.readyState !== 1) { if (!own.ws || own.ws.readyState > 1) ownConnect(); return; }
+  if (!own.ws || own.ws.readyState !== 1) { if (!own.ws || own.ws.readyState > 1) ownConnect(); if (!own.loaded) ownFromCache(sym, iv); return; }
   const n = ++own.n, cs = 'cs_' + n; own.sid = cs; own.intraday = /^\d+$/.test(iv);
   own.series?.setData([]); own.vol?.setData([]); own.sma?.forEach(x => x.setData([])); own.st?.setData([]); own.stVals = null; own.rsi?.setData([]); own.rsiVals = null; own.hoverBar = null; own.meas = null; own.data = null; own.last = null; own.loaded = false; own.loadingMore = false; own.noMore = false; clearTimeout(own.moreTimer); ownBusy(); ownCountdown();   // no stale label from the previous symbol
+  own.cached = false; own.cachedKey = null; $('ownChart').classList.remove('cached');
+  ownFromCache(sym, iv);
   own.chart?.applyOptions({ timeScale: { timeVisible: own.intraday } });
   const f = (m, p) => own.ws.send(frame({ m, p }));
   // Delete only a session this socket created: deleting an unknown one is a protocol_error and TradingView drops the
@@ -1866,7 +1923,7 @@ function ownRequest(sym, iv) {
   own.ws.sid = cs;
   f('chart_create_session', [cs, '']);
   // Session choice: regular, extended (pre/post) or 24h (adds the overnight Blue Ocean bars; US stocks only, others fall back to extended).
-  const want = chartOpts().session, session = want === '24h' && !US_EX.has(sym.split(':')[0]) ? 'extended' : want;
+  const session = ownSession(sym);
   f('resolve_symbol', [cs, 'sym_' + n, '={"symbol":"' + sym + '","adjustment":"splits","session":"' + session + '"}']);
   f('create_series', [cs, 'ser_' + n, 's' + n, 'sym_' + n, iv, 300, '']);
   ownSessions(); ownHiLo(); ownVolLegend();   // no overlays from the previous series while this one loads
@@ -1934,7 +1991,7 @@ function ownConnect() {
         const bars = ser.s.map(b => ownBar(b.v)).filter(Boolean).sort((a, b) => a.time - b.time);
         // The first timescale_update carries the history; later ones (a new bar opening, or older bars after request_more_data)
         // and du carry only the changed bars. Older bars can't go through series.update, so they are merged and the series reset.
-        if (!own.loaded) { own.loaded = true; clog('info', 'chart: loaded', { sym: own.want?.sym, iv: own.want?.iv, bars: bars.length, ms: Date.now() - own.reqAt }); own.series.setData(bars); own.vol.setData(chartOpts().volume ? bars.map(volBar) : []); own.data = bars; ownSma(true); }
+        if (!own.loaded) { own.loaded = true; clog('info', 'chart: loaded', { sym: own.want?.sym, iv: own.want?.iv, bars: bars.length, ms: Date.now() - own.reqAt, cached: own.cached }); own.cached = false; own.cachedKey = null; $('ownChart').classList.remove('cached'); own.last = null; own.series.setData(bars); own.vol.setData(chartOpts().volume ? bars.map(volBar) : []); own.data = bars; ownSma(true); saveBars(); }
         else if (own.data && bars.length && bars[0].time < own.data[0].time) {
           const older = bars.filter(b => b.time < own.data[0].time), n = older.length;
           own.data = [...older, ...own.data.filter(b => b.time >= own.data[0].time)];
@@ -2706,7 +2763,7 @@ function followDebounce(sym, g, id) {
 }
 /* US stocks on the scanner poll (relay unreachable) are 15 min behind — at the open that's still yesterday's close — so
    they don't fire here; the relay or a device with the live feed does. */
-const alertFeedOk = sym => altLive(sym) || !(raw[sym]?.update_mode === 'polled' && US_EX.has(sym.split(':')[0]));
+const alertFeedOk = sym => altLive(sym) || !qCached.has(sym) && !(raw[sym]?.update_mode === 'polled' && US_EX.has(sym.split(':')[0]));   // never on a price saved at the last session (cold start)
 function checkAlerts() {
   /* With a sync code the room (relay) is the single place alerts are checked and sent from (live prices, once a minute,
      5 s follow debounce, push); devices only show the notes it writes. A device waking with stale quotes or an old copy
@@ -3300,14 +3357,17 @@ function altMark(el, sym) {
   if (v) { el.dataset.alt = v; el.title = `Price from ${n[1]} (official feed): TradingView is ${altCfg.mode === 'prefer' ? 'set aside (Prefer)' : 'delayed, stale or down here'}`; }
   else { delete el.dataset.alt; if (el.title.startsWith('Price from')) el.title = ''; }
 }
+const savedWhen = t => { const d = new Date(t), hm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? 'at ' + hm : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ' + hm; };
 function paintStale(row, sym) {
   const dm = delayMin(sym), dt = dm ? (dm === 'EOD' ? 'End-of-day data' : `Delayed ${dm} min`) : '', px = row.querySelector('.px');
   if (row.classList.contains('delayed') !== !!dm) row.classList.toggle('delayed', !!dm);
   if (px && (px.title || '') !== dt) px.title = dt;
   altMark(px, sym);
-  const t = staleSince(sym), on = !!t;
+  const t = staleSince(sym), on = !!t, cached = qIsCached(sym);
   if (row.classList.contains('stale') !== on) row.classList.toggle('stale', on);
-  const tip = on ? `No data since ${new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}: these numbers may be old` : '';
+  if (row.classList.contains('cached') !== cached) row.classList.toggle('cached', cached);
+  const tip = on ? `No data since ${new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}: these numbers may be old`
+    : cached ? `Saved ${savedWhen(qCacheAt)}: waiting for live data` : '';
   if ((row.title || '') !== tip) row.title = tip;
 }
 setInterval(() => { for (const row of $('rows')?.querySelectorAll('.row') || []) paintStale(row, row.dataset.sym); }, 15000);
@@ -3412,6 +3472,7 @@ function renderPins() {
     v.className = 'v ' + (q ? dir(q.c) : '');
     b.title = sym;
     b.classList.toggle('on', sym === state.symbol);
+    b.classList.toggle('cached', qIsCached(sym));
   }
 }
 function renderHeader() {
@@ -3446,6 +3507,7 @@ function renderHeader() {
 let lastSpark = 0;
 function renderQuotes() {
   regular = isRegularSession();
+  document.body.classList.toggle('qcached', !qLiveAt && qCached.size > 0);   // list / header % still from the saved quotes
   if (Object.keys(quotes).length) sampleHistory();
   if (Date.now() - lastSpark > 5000) { lastSpark = Date.now(); renderSentiment(); }
   document.body.classList.toggle('regular', regular);
@@ -4325,6 +4387,7 @@ window.addEventListener('resize', () => { clearTimeout(window._sentT); window._s
 $('hver').textContent = $('tver').textContent = 'v' + APP_VERSION;
 renderSession();
 setInterval(renderSession, 30000);
+loadQuoteCache();   // last session's quotes, faded until live data comes in
 render();
 applyTheme(state.theme);
 applyChartHidden(); applyListHidden(); toggleChartFull(false);
