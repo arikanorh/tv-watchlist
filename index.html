@@ -127,7 +127,9 @@
   body.perp .cols .pp { display: block; } body.perp .row .pp { display: flex; }
   body.perp .cols, body.perp .row { grid-template-columns: minmax(0, 1fr) 74px 62px 62px 62px; gap: 6px; }
   body.perp.regular .cols, body.perp.regular .row { grid-template-columns: minmax(0, 1fr) 88px 66px 66px; gap: 8px; }
-  .row .pp { align-items: center; justify-content: flex-end; gap: 5px; font-size: 13px; white-space: nowrap; }
+  .row .pp { flex-direction: column; align-items: flex-end; justify-content: center; font-size: 13px; line-height: 1.15; white-space: nowrap; cursor: pointer; }
+  .row .px.pxp { color: #12b5cb; }   /* Last = the perp's price while the market is closed; tap the Perp cell for its chart */
+  .row .pp span { display: flex; align-items: center; gap: 5px; }
   .pdi { width: 6px; height: 6px; flex-shrink: 0; background: #12b5cb; transform: rotate(45deg); }
   .ss { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
   .ss.pre { background: var(--pre); } .ss.post { background: var(--post); } .ss.night { background: var(--night); } .ss.dly { background: var(--muted); }
@@ -917,9 +919,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.12"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.13"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.12';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.13';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1551,11 +1553,17 @@ function perpChg(sym) {
 function paintPerp(el, sym) {
   if (!el) return;
   const v = document.body.classList.contains('perp') ? perpChg(sym) : null, ps = perpMap[perpTicker(sym)]?.sym;
-  const h = v == null ? '' : '<i class="pdi"></i>' + pct(v);
+  const h = v == null ? '' : `<span><i class="pdi"></i>${pct(v)}</span>`;
   if (el.innerHTML !== h) el.innerHTML = h;
   el.classList.toggle('up', v > 0); el.classList.toggle('down', v < 0);
-  const tip = v == null ? '' : `${ps} ${fmtPrice(perpRaw[ps].lp)}: stock perpetual vs the close ${fmtPrice(raw[sym].lp)}. Not an exchange price; no alerts.`;
+  const tip = v == null ? '' : `${ps} ${fmtPrice(perpRaw[ps].lp)}: stock perpetual vs the close ${fmtPrice(raw[sym].lp)}. Not an exchange price; no alerts. Tap for its chart.`;
+  if ((el.dataset.ps || '') !== (v == null ? '' : ps)) el.dataset.ps = v == null ? '' : ps;
   if ((el.title || '') !== tip) el.title = tip;
+}
+// a perp shown on the chart (tap on a Perp cell): header price = the perp, change = against the stock's last close
+function perpQuote(ps) {
+  const lp = perpRaw[ps]?.lp, t = perpBySym[ps]; if (lp == null || !t) return null;
+  return { p: lp, c: TVCore.perpChange(raw[perpStock(t)]?.lp, lp) ?? 0, e: null, ep: null };
 }
 // the market closes / opens (Fri 20:00 ET, Sun 20:00 ET, holidays): column and subscriptions follow
 let perpWas = null;
@@ -3421,8 +3429,9 @@ function cellsFor(sym) {
   const q = quotes[sym];
   if (!q) return { px: '', chg: '', chgCls: '', ext: '', extCls: '' };
   const last = !regular && q.ep != null ? q.ep : q.p;   // outside regular hours Last is the extended price
+  const pl = document.body.classList.contains('perp') && perpChg(sym) != null ? perpRaw[perpMap[perpTicker(sym)].sym].lp : null;   // market closed: the perp's price (cyan)
   return {
-    px: fmtPrice(last), chg: pct(q.c), chgCls: dir(q.c),
+    px: fmtPrice(pl ?? last), pxPerp: pl != null, chg: pct(q.c), chgCls: dir(q.c),
     ext: !canExt(sym) ? '' : q.e == null ? (q.ss ? ssDot(sym, q.ss) : '') : ssDot(sym, q.ss) + pct(q.e), extCls: dir(q.e),
   };
 }
@@ -3470,6 +3479,7 @@ function patchRows(withFlash = true) {
       px.textContent = c.px;
       if (withFlash && !isNaN(d)) flash(px, d > 0 ? 'f-up' : d < 0 ? 'f-down' : 'f-same');
     }
+    if (px.classList.contains('pxp') !== !!c.pxPerp) px.classList.toggle('pxp', !!c.pxPerp);
     if (chg.textContent !== c.chg) { chg.textContent = c.chg; if (withFlash) flash(chg, 'f-same'); }
     chg.classList.toggle('up', c.chgCls === 'up'); chg.classList.toggle('down', c.chgCls === 'down');
     if (ext.innerHTML !== c.ext) { ext.innerHTML = c.ext; if (withFlash && c.ext) flash(ext, 'f-same'); }
@@ -3570,7 +3580,7 @@ function renderHeader() {
     $(p).textContent = v == null ? '' : pct(v);
     $(p).className = 'v ' + (v == null ? '' : dir(v));
   }
-  const sym = state.symbol || '', q = quotes[sym], r = raw[sym] || {};
+  const sym = state.symbol || '', q = quotes[sym] || perpQuote(sym), r = raw[sym] || {};
   $('hsSym').textContent = short(sym);
   const last = q ? (!regular && q.ep != null ? q.ep : q.p) : null;
   $('hsPx').textContent = fmtPrice(last);
@@ -4417,6 +4427,7 @@ rowsEl.addEventListener('pointercancel', () => endPress(true));
 rowsEl.addEventListener('click', e => {
   if (suppressClick) { e.stopPropagation(); return; }
   if (e.target.closest('[data-act]')) return;
+  const pp = e.target.closest('.pp[data-ps]:not([data-ps=""])'); if (pp) return selectSymbol(pp.dataset.ps);   // Perp cell: the perp's chart
   const row = e.target.closest('.row'); if (row) selectSymbol(row.dataset.sym);
 });
 $('pins').addEventListener('contextmenu', e => {
