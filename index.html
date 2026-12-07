@@ -402,6 +402,17 @@
   .meas .mlbl { position: absolute; padding: 6px 10px; border-radius: 6px; background: #2962ff; color: #fff; font-size: 12px; line-height: 17px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); }
   .meas.dn .mbox { background: rgba(242, 54, 69, .16); border-color: rgba(242, 54, 69, .55); }
   .meas.dn .mlbl { background: #f23645; }
+  .meas .mx { position: absolute; right: -9px; top: -9px; width: 20px; height: 20px; border-radius: 50%; background: var(--bg2); color: var(--text); border: 1px solid var(--line); font-size: 11px; line-height: 18px; pointer-events: auto; }
+  .meas .mx::before { content: ''; position: absolute; inset: -12px; }   /* a finger-sized target */
+  .meas .mh { position: absolute; width: 32px; height: 32px; margin: -16px 0 0 -16px; pointer-events: auto; touch-action: none; cursor: grab; }   /* an end of the box: drag to adjust */
+  .meas .mh::after { content: ''; position: absolute; left: 10px; top: 10px; width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid #2962ff; }
+  .meas.dn .mh::after { border-color: #f23645; }
+  .meas .mg { position: absolute; background: rgba(41, 98, 255, .6); }
+  .meas.dn .mg { background: rgba(242, 54, 69, .6); }
+  .meas .mgx { top: 0; bottom: 0; width: 1px; } .meas .mgy { left: 0; right: 0; height: 1px; }
+  .meas.ph { z-index: 5; }   /* phone: the label sits over the legend */
+  .meas.ph .mlbl { font-size: 14px; line-height: 20px; padding: 8px 14px; border-radius: 10px; }   /* phone: bigger, fixed at the top so the finger doesn't cover it */
+  #ownChart.mlive, #ownChart.mlive * { touch-action: none; }
   #ownChart.measuring .tv-lightweight-charts { cursor: crosshair; }
   .hrays { position: absolute; inset: 0 0 0 var(--tb, 0px); z-index: 3; pointer-events: none; }
   .hray { --c: #2962ff; position: absolute; height: 11px; margin-top: -5px; pointer-events: auto; cursor: move; }
@@ -919,9 +930,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.13"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.14"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.13';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.14';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1936,7 +1947,7 @@ async function showOwnChart(sym) {
     own.chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 }, visible: false });   // bottom fifth, no axis
     new ResizeObserver(() => { const r = el.getBoundingClientRect(), tb = toolW(); if (r.width && r.height) own.chart.applyOptions({ width: r.width - tb, height: r.height }); ownCountdown(); }).observe(el);
     // Tool column (desktop): measure, the study / overlay toggles, clear. Built from CHART_TOOLS.
-    el.insertAdjacentHTML('beforeend', `<div class="ctool" id="ctool">${CHART_TOOLS.map(t => t === '|' ? '<i class="sep"></i>' : `<button data-tool="${t[0]}" title="${t[1]}">${t[2]}</button>`).join('')}</div><div class="meas" id="meas" hidden><div class="mbox"></div><div class="mlbl"></div></div>`);
+    el.insertAdjacentHTML('beforeend', `<div class="ctool" id="ctool">${CHART_TOOLS.map(t => t === '|' ? '<i class="sep"></i>' : `<button data-tool="${t[0]}" title="${t[1]}">${t[2]}</button>`).join('')}</div><div class="meas" id="meas" hidden><div class="mbox"></div><i class="mg mgx"></i><i class="mg mgy"></i><div class="mh" data-end="a"></div><div class="mh" data-end="b"></div><div class="mlbl"></div></div>`);
     $('ctool').addEventListener('click', e => {
       const b = e.target.closest('[data-tool]'); if (!b) return; e.stopPropagation();
       const k = b.dataset.tool;
@@ -2435,7 +2446,7 @@ function setChartOpt(k, on) {
 const toolW = () => isPhone() ? 0 : 40;
 const TI = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>${extra}`;
 const CHART_TOOLS = [
-  ['measure', 'Measure (or Shift + click): click to start, click to end — price change, bars, time and volume', TI('<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>')],
+  ['measure', 'Measure · Shift + drag', TI('<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>')],
   ['ray', 'Horizontal ray: click on the chart — a line from there to the right. Drag it to move, right-click or Delete to remove', TI('<path d="M7 12h14"/><circle cx="4.5" cy="12" r="2.5"/>')],
   '|',
   ['volume', 'Volume', TI('<path d="M5 20v-6M10 20V9M15 20v-9M20 20V5"/>')],
@@ -2458,33 +2469,52 @@ function paintTools() {
   for (const b of box.querySelectorAll('[data-tool]')) { const k = b.dataset.tool; b.classList.toggle('on', k === 'measure' ? !!own.measuring : k === 'ray' ? !!own.rayTool : k !== 'clear' && !!o[k]); }
   $('ownChart')?.classList.toggle('measuring', !!(own.measuring || own.rayTool));
 }
-// Measure: drag from A to B (tool on, or Shift + drag). The box sticks to the chart (stored as bar index + price) and
-// shows Δprice (Δ%), the number of bars and the time span, and the volume traded in between. Esc or the bin clears it.
+// Measure: from A to B — desktop: the tool or Shift, then click-move-click or press-drag-release; phones: the long press
+// sheet's "Measure from here" pins A at the crosshair, the finger drags B and lifting finishes. The box sticks to the
+// chart (stored as bar index + price) and shows Δprice (Δ%), the number of bars and the time span, and the volume traded
+// in between. Its two end handles drag to adjust; a plain click / tap on the chart, its ✕, Esc or the bin clears it.
 function initMeasure(el) {
   const pane = () => el.querySelector('.tv-lightweight-charts');
   const at = e => { const r = pane().getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; return { l: own.chart.timeScale().coordinateToLogical(x), p: own.series.coordinateToPrice(y) }; };
-  // A plain click (no drag) anywhere on the chart — on the box or on empty space — dismisses a finished measurement.
+  const set = (end, e) => { const q = at(e); if (q.l != null && q.p != null) { own.meas[end] = q; ownMeasure(); } };
+  const finish = () => { own.meas.live = false; own.meas.drag = null; own.measuring = false; paintTools(); ownMeasure(); };
+  let down = null;   // where and when the pointer went down: tells a click from a drag or a long press
   el.addEventListener('pointerdown', e => {
-    if (!own.meas || own.meas.live || own.measuring || e.shiftKey || e.button !== 0) return;
-    const x0 = e.clientX, y0 = e.clientY;
-    const up = ev => { removeEventListener('pointerup', up, true); if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) { own.meas = null; ownMeasure(); } };
-    addEventListener('pointerup', up, true);
-  }, true);
-  // Click to start (tool on, or Shift + click), move to size it, click again to finish.
-  el.addEventListener('pointerdown', e => {
-    if (isPhone() || e.button !== 0 || !e.target.closest('.tv-lightweight-charts')) return;
-    if (own.meas?.live) {   // second click: pin B and finish
+    if (e.button !== 0 || !own.chart) return;
+    const M = own.meas;
+    if (M && e.target.closest('.mx')) { e.preventDefault(); e.stopPropagation(); own.meas = null; ownMeasure(); return; }
+    const h = M && e.target.closest('.mh');
+    if (h) { e.preventDefault(); e.stopPropagation(); M.drag = h.dataset.end; down = null; ownMeasure(); return; }   // grab an end
+    if (!e.target.closest('.tv-lightweight-charts')) return;
+    if (M?.live) {
       e.preventDefault(); e.stopPropagation();
-      const b = at(e); if (b.l != null && b.p != null) own.meas.b = b;
-      own.meas.live = false; own.measuring = false; paintTools(); ownMeasure(); return;
+      if (M.touch) { M.drag = 'b'; set('b', e); return; }   // phone: B follows the finger, lifting finishes
+      set('b', e); finish(); return;   // desktop: the second click
     }
-    if (!(own.measuring || e.shiftKey)) return;
+    if (M && !own.measuring && !e.shiftKey) { down = { x: e.clientX, y: e.clientY, t: Date.now(), clear: true }; return; }   // a plain click dismisses (on release)
+    if (isPhone() || !(own.measuring || e.shiftKey)) return;
     e.preventDefault(); e.stopPropagation();
     const a = at(e); if (a.l == null || a.p == null) return;
-    own.meas = { a, b: a, live: true }; ownMeasure();
+    own.meas = { a, b: a, live: true }; down = { x: e.clientX, y: e.clientY }; ownMeasure();
   }, true);
-  el.addEventListener('pointermove', e => { if (!own.meas?.live) return; const b = at(e); if (b.l != null && b.p != null) { own.meas.b = b; ownMeasure(); } });
-  for (const t of ['mousedown', 'touchstart']) el.addEventListener(t, e => { if (!isPhone() && (own.measuring || own.rayTool || own.meas?.live || e.shiftKey) && e.target.closest('.tv-lightweight-charts')) e.stopPropagation(); }, true);   // keep the chart from panning
+  el.addEventListener('pointermove', e => { const M = own.meas; if (!M) return; if (M.drag) set(M.drag, e); else if (M.live && !M.touch) set('b', e); }, true);
+  addEventListener('pointerup', e => {
+    const M = own.meas, d = down; down = null;
+    if (M?.drag) { if (M.live) finish(); else { M.drag = null; ownMeasure(); } return; }
+    if (!d || !M) return;
+    const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y) >= 5;
+    if (d.clear) { if (!moved && Date.now() - d.t < 450) { own.meas = null; ownMeasure(); } return; }   // not after a long press
+    if (M.live && moved) finish();   // desktop: press, drag, release
+  }, true);
+  addEventListener('pointercancel', () => { down = null; const M = own.meas; if (M?.drag) { if (M.live) finish(); else { M.drag = null; ownMeasure(); } } }, true);
+  // keep the chart from panning / zooming while measuring or dragging an end
+  for (const t of ['mousedown', 'touchstart']) el.addEventListener(t, e => { const M = own.meas; if ((M?.live || M?.drag || e.target.closest('.meas') || (!isPhone() && (own.measuring || own.rayTool || e.shiftKey))) && e.target.closest('.tv-lightweight-charts, .meas')) e.stopPropagation(); }, true);
+}
+// Phones, from the long press sheet: A at the pressed point, then the finger drags B.
+function startMeasure(l, p) {
+  own.chart.clearCrosshairPosition?.(); own.cross = null;
+  own.meas = { a: { l, p }, b: { l, p }, live: true, touch: true }; ownMeasure();
+  toast('Drag to the end point');
 }
 const spanText = (bars, iv) => {
   const min = /^\d+$/.test(iv) ? bars * +iv : iv === 'D' ? bars * 1440 : iv === 'W' ? bars * 10080 : 0;
@@ -2493,7 +2523,8 @@ const spanText = (bars, iv) => {
 };
 function ownMeasure() {
   const box = $('meas'); if (!box) return;
-  const M = own.meas; if (!M || !own.data?.length || !own.active) { box.hidden = true; return; }
+  const M = own.meas; $('ownChart')?.classList.toggle('mlive', !!M?.live && !!M.touch);
+  if (!M || !own.data?.length || !own.active) { box.hidden = true; return; }
   const ts = own.chart.timeScale(), sp = ts.options().barSpacing / 2;
   const xa = ts.logicalToCoordinate(Math.round(M.a.l)), xb = ts.logicalToCoordinate(Math.round(M.b.l)), ya = own.series.priceToCoordinate(M.a.p), yb = own.series.priceToCoordinate(M.b.p);
   if ([xa, xb, ya, yb].some(v => v == null)) { box.hidden = true; return; }
@@ -2505,9 +2536,16 @@ function ownMeasure() {
   const lo = Math.max(0, Math.min(ia, ib)), hi = Math.min(own.data.length - 1, Math.max(ia, ib));
   let vol = 0; for (let i = lo; i <= hi; i++) vol += own.data[i]?.vol || 0;
   const lb = box.querySelector('.mlbl');
-  lb.innerHTML = `<div>${d >= 0 ? '' : '−'}${fmtPrice(Math.abs(d))} (${pc >= 0 ? '' : '−'}${Math.abs(pc).toFixed(2)}%)</div><div>${bars} bars, ${spanText(Math.abs(bars), own.want?.iv || state.interval)}</div><div>Vol ${fmtVol(vol)}</div>`;
-  const lx = tb + (left + right) / 2, ly = up ? top - 8 : bot + 8;
-  Object.assign(lb.style, { left: lx + 'px', top: ly + 'px', transform: up ? 'translate(-50%, -100%)' : 'translate(-50%, 0)' });
+  const ph = isPhone(), txt = `<div>${d >= 0 ? '' : '−'}${fmtPrice(Math.abs(d))} (${pc >= 0 ? '' : '−'}${Math.abs(pc).toFixed(2)}%)</div><div>${bars} bars, ${spanText(Math.abs(bars), own.want?.iv || state.interval)}</div><div>Vol ${fmtVol(vol)}</div>${M.live ? '' : '<button class="mx" aria-label="Clear measurement">✕</button>'}`;
+  if (lb.dataset.h !== txt) { lb.dataset.h = txt; lb.innerHTML = txt; }
+  box.classList.toggle('ph', ph);
+  if (ph) Object.assign(lb.style, { left: tb + ts.width() / 2 + 'px', top: '52px', transform: 'translate(-50%, 0)' });   // phone: top centre, clear of the finger and the OHLC cover
+  else { const lx = tb + (left + right) / 2, ly = up ? top - 8 : bot + 8; Object.assign(lb.style, { left: lx + 'px', top: ly + 'px', transform: up ? 'translate(-50%, -100%)' : 'translate(-50%, 0)' }); }
+  const showH = !M.live || M.touch;   // the ends: draggable once placed; on a phone also while the finger drags B
+  for (const [h, x, y] of [[box.querySelector('[data-end="a"]'), xa, ya], [box.querySelector('[data-end="b"]'), xb, yb]]) { h.hidden = !showH; Object.assign(h.style, { left: tb + x + 'px', top: y + 'px' }); }
+  const dr = M.drag ? M[M.drag] : null, gx = box.querySelector('.mgx'), gy = box.querySelector('.mgy');   // guides through the dragged end
+  gx.hidden = gy.hidden = !dr || !ph;
+  if (dr && ph) { gx.style.left = tb + (M.drag === 'a' ? xa : xb) + 'px'; gy.style.top = (M.drag === 'a' ? ya : yb) + 'px'; }
 }
 // ---- Horizontal rays (own chart) ----
 // With the tool on, a click draws a line from that bar to the right edge at that price. Stored per symbol in
@@ -2644,7 +2682,7 @@ function initLongPress(el) {
   const cancel = () => { clearTimeout(timer); timer = 0; };
   el.addEventListener('pointerdown', e => {
     cancel();
-    if (!isPhone() || e.pointerType === 'mouse' || !own.data?.length || !own.cross || e.target.closest('button, .legs, .cmenu')) return;
+    if (!isPhone() || e.pointerType === 'mouse' || !own.data?.length || !own.cross || own.meas?.live || e.target.closest('button, .legs, .cmenu, .meas')) return;
     x0 = e.clientX; y0 = e.clientY;
     timer = setTimeout(() => { timer = 0; const c = own.cross; if (c) openChartPress(c.x + toolW(), c.y); }, 500);
   });
@@ -2661,12 +2699,14 @@ function openChartPress(x, y) {
   openSheet('press', `${short(sym)} · ${fmtPrice(p)}`, [['alert', 'Alert'], ['buy', 'Buy point'], ['sell', 'Sell point']].map(([k, t]) => `<button class="opt" data-k="${k}"><span class="ar-b ${k}">${ALERT_TAG[k]}</span>${t} at ${fmtPrice(p)}</button>`).join('')
     + `<button class="opt" data-k="follow"><span class="ar-b follow">${ALERT_TAG.follow}</span>Follow alert around ${fmtPrice(p)}…</button>`
     + `<button class="opt" data-k="">${CHART_TOOLS.find(t => t[0] === 'ray')[2]}Line only</button>`
+    + `<button class="opt" data-k="measure">${CHART_TOOLS.find(t => t[0] === 'measure')[2]}Measure from here</button>`
     + (symRays(sym).some(x => x.k) ? `<button class="opt" data-k="all">${ICON.bell}All alerts of ${esc(short(sym))}…</button>` : ''));
   $('shBody').onclick = e => {
     const k = e.target.closest('[data-k]')?.dataset.k; if (k == null) return;
     if (k === 'follow') { openAlerts(sym, p); return; }
     if (k === 'all') { openAlerts(sym); return; }
     closeSheet();
+    if (k === 'measure') { startMeasure(l ?? own.data.length - 1, p0); return; }
     const ln = { id: Date.now().toString(36), t: own.data[i].time, p };
     if (k) { ln.k = k; armRay(sym, ln); askNotify(); }
     own.raySel = ln.id; setRays(sym, [...symRays(sym), ln]);
