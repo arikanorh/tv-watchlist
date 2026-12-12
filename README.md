@@ -14,6 +14,7 @@ This file is the map: what the app does, where each piece of data comes from, an
 - Flags: six colors, drawn as the row's left border; click the border strip to cycle (desktop), picker on phones. Shared across lists and synced.
 - Sorting by Chg% or Ext (extended-hours change) from the column headers; indices stay on top.
 - Perp column while the US market is closed (weekends, holidays): each stock's perpetual on Binance / OKX / Bitget (`<T>USDT.P`) against the last close, and its price in Last (cyan); tap the Perp cell for the perp's chart. The stock's own chart continues with the perp's candles (cyan) after the last bar. Sortable. Only a hint; never alerts or sentiment. Off in Settings.
+- A pinned UKOIL / USOIL follows the Brent / WTI perpetual (`BZUSDT.P` / `CLUSDT.P`, Binance / OKX / Bitget) while oil is closed (weekend, daily break): price and % in cyan, the perp's premium taken out. Pins only.
 - "Earnings" list, next to last: it fills itself: "Reported" on top keeps the ones that reported in the last 2 days, with a green (beat) / red (miss) badge; "Upcoming" lists every symbol of your other lists whose earnings are within 7 days.
 - "Points" list, the last one: every symbol with a buy or a sell point, in a Buy and a Sell group, closest to its point first.
 - Pinned quick symbols in the toolbar / phone header (US100, SPX, US10Y, VIX, BTC, ETH to start): + at the end pins any symbol from search; right-click a pin to move it or unpin it (desktop). Synced.
