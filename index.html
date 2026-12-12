@@ -930,9 +930,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.14"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.15"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.14';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.15';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1551,7 +1551,7 @@ function perpOnMsg(n, v) {
   if (!v) { if (!m?.sym || m.sym === n) perpNext(t); return; }   // no such symbol (or delisted): next venue
   const r = perpRaw[n] = Object.assign(perpRaw[n] || {}, v), close = raw[perpStock(t)]?.lp;
   if (!m?.sym && r.lp != null && close != null) {
-    if (TVCore.perpMatches(close, r.lp)) { perpMap[t] = { sym: n, at: Date.now() }; perpSaveMap(); clog('info', 'perp found', { t, n }); }
+    if (TVCore.perpMatches(close, r.lp)) { perpMap[t] = { sym: n, at: Date.now() }; perpSaveMap(); clog('info', 'perp found', { t, n }); if (own.active && perpTicker(own.want?.sym || '') === t) ownPerpReq(); }
     else { clog('info', 'perp rejected', { t, n, lp: r.lp, close }); return perpNext(t); }
   }
   if (!renderTimer) renderTimer = setTimeout(() => { renderTimer = null; renderQuotes(); }, 250);
@@ -1578,7 +1578,7 @@ function perpQuote(ps) {
 }
 // the market closes / opens (Fri 20:00 ET, Sun 20:00 ET, holidays): column and subscriptions follow
 let perpWas = null;
-function perpTick() { const on = perpOn(); if (on === perpWas) return; perpWas = on; wsSync(); if (syncExtCol()) render(); }
+function perpTick() { const on = perpOn(); if (on === perpWas) return; perpWas = on; wsSync(); if (syncExtCol()) render(); if (own.active) ownPerpReq(); }
 setInterval(perpTick, 30000);
 let renderTimer = null;
 function onQuote(sym, v) {
@@ -1943,6 +1943,8 @@ async function showOwnChart(sym) {
     });
     own.series = own.chart.addCandlestickSeries({ upColor: '#089981', downColor: '#f23645', borderVisible: false, wickUpColor: '#089981', wickDownColor: '#f23645', lastValueVisible: false,
       autoscaleInfoProvider: orig => { const r = orig(), ex = rayExtent(); if (r?.priceRange && ex) { r.priceRange.minValue = Math.min(r.priceRange.minValue, ex[0]); r.priceRange.maxValue = Math.max(r.priceRange.maxValue, ex[1]); } return r; } });
+    /* Perp after the close (ownPerpReq): cyan candles past the stock's last bar, the perp's last price as a cyan axis tag */
+    own.perpSer = own.chart.addCandlestickSeries({ upColor: PERP_UP, downColor: PERP_DN, borderVisible: true, borderUpColor: PERP_C, borderDownColor: PERP_C, wickUpColor: PERP_C, wickDownColor: PERP_C, priceLineColor: PERP_C, priceLineStyle: 2, title: 'Perp' });
     own.vol = own.chart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'vol', lastValueVisible: false, priceLineVisible: false });
     own.chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 }, visible: false });   // bottom fifth, no axis
     new ResizeObserver(() => { const r = el.getBoundingClientRect(), tb = toolW(); if (r.width && r.height) own.chart.applyOptions({ width: r.width - tb, height: r.height }); ownCountdown(); }).observe(el);
@@ -2013,7 +2015,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) saveB
 // Ask the socket for a series; the answer is matched by session id so stale replies are ignored.
 function ownRequest(sym, iv) {
   saveBars();   // the series on screen (with its live bars), before it's replaced
-  own.want = { sym, iv };
+  own.want = { sym, iv }; own.perpSer?.setData([]); own.perpN = 0; own.pdata = [];
   if (!own.ws || own.ws.readyState !== 1) { if (!own.ws || own.ws.readyState > 1) ownConnect(); if (!own.loaded) ownFromCache(sym, iv); return; }
   const n = ++own.n, cs = 'cs_' + n; own.sid = cs; own.intraday = /^\d+$/.test(iv);
   own.series?.setData([]); own.vol?.setData([]); own.sma?.forEach(x => x.setData([])); own.st?.setData([]); own.stVals = null; own.rsi?.setData([]); own.rsiVals = null; own.hoverBar = null; own.meas = null; own.data = null; own.last = null; own.loaded = false; own.loadingMore = false; own.noMore = false; clearTimeout(own.moreTimer); ownBusy(); ownCountdown();   // no stale label from the previous symbol
@@ -2030,6 +2032,7 @@ function ownRequest(sym, iv) {
   const session = ownSession(sym);
   f('resolve_symbol', [cs, 'sym_' + n, '={"symbol":"' + sym + '","adjustment":"splits","session":"' + session + '"}']);
   f('create_series', [cs, 'ser_' + n, 's' + n, 'sym_' + n, iv, 300, '']);
+  ownPerpReq();
   ownSessions(); ownHiLo(); ownVolLegend();   // no overlays from the previous series while this one loads
   // Watchdog: a socket can stay open yet never answer (relay/upstream gone quiet). No bars in 8 s → drop it; onclose reconnects and re-requests.
   own.reqAt = Date.now(); clearTimeout(own.reqTimer);
@@ -2038,6 +2041,39 @@ function ownRequest(sym, iv) {
     clog('warn', 'chart: no bars in 8 s, reconnecting', { sym, iv, session, ws: own.ws?.readyState });
     try { own.ws?.close(); } catch (_) {}
   }, 8000);
+}
+// Perp on the chart: while the US market is closed (perpOn) a stock whose perp is confirmed (perpMap) gets a second series
+// on the same socket: the perp's bars of this interval, drawn (cyan) only after the stock's last bar, so the chart goes on
+// over the weekend / holiday. Only a picture: the stock's own data (own.data: studies, measure, label, alerts) is untouched.
+const PERP_C = '#12b5cb', PERP_UP = '#12b5cb', PERP_DN = 'rgba(18, 181, 203, .15)';
+const ownPerpSym = sym => { if (!sym || !perpOn() || !chartOpts().perp) return null; const t = perpTicker(sym); return (t && perpMap[t]?.sym) || null; };
+function ownPerpReq() {
+  if (!own.ws || own.ws.readyState !== 1 || !own.want) return;
+  const ps = ownPerpSym(own.want.sym), f = (m, p) => own.ws.send(frame({ m, p }));
+  if (ps && own.psid && own.pwant === ps + '|' + own.want.iv + '|' + own.sid) return;   // already on it
+  if (own.ws.psid) f('chart_delete_session', [own.ws.psid]);   // only a session this socket created (see ownRequest)
+  own.ws.psid = own.psid = null; own.pwant = null; own.pdata = []; own.perpN = 0; own.perpSer?.setData([]);
+  if (!ps) return;
+  const n = ++own.n, cs = 'cp_' + n;
+  own.ws.psid = own.psid = cs; own.pwant = ps + '|' + own.want.iv + '|' + own.sid;
+  f('chart_create_session', [cs, '']);
+  f('resolve_symbol', [cs, 'psym_' + n, '={"symbol":"' + ps + '","adjustment":"splits","session":"regular"}']);
+  f('create_series', [cs, 'pser_' + n, 'p' + n, 'psym_' + n, own.want.iv, 300, '']);
+}
+function ownPerpMsg(m) {
+  if (m.m === 'symbol_error' || m.m === 'series_error') { clog('warn', 'chart: perp ' + m.m, { ps: own.pwant, p: JSON.stringify(m.p).slice(0, 200) }); return; }
+  if (m.m !== 'timescale_update' && m.m !== 'du') return;
+  const ser = Object.values(m.p[1] || {}).find(x => x && Array.isArray(x.s)); if (!ser) return;
+  const by = new Map((own.pdata || []).map(b => [b.time, b]));
+  for (const b of ser.s.map(x => ownBar(x.v)).filter(Boolean)) by.set(b.time, b);
+  own.pdata = [...by.values()].sort((a, b) => a.time - b.time);
+  ownPerpDraw();
+}
+function ownPerpDraw() {
+  if (!own.perpSer) return;
+  const last = own.loaded && own.data?.length ? own.data[own.data.length - 1].time : null;
+  const bars = last == null || !own.psid ? [] : (own.pdata || []).filter(b => b.time > last);
+  own.perpN = bars.length; own.perpSer.setData(bars);   // ≤ 300 bars: a reset per update is cheap
 }
 // Crosshair price on the axis, drawn by us so it sits above the last-price label and the line tags (canvas labels can't).
 function ownCrossLabel(p) {
@@ -2089,6 +2125,7 @@ function ownConnect() {
       if (part.startsWith('~h~')) { w.send('~m~' + part.length + '~m~' + part); continue; }
       let m; try { m = JSON.parse(part); } catch (_) { continue; }
       if (m.m === 'critical_error' || m.m === 'protocol_error') clog('error', 'chart socket: ' + m.m, { p: JSON.stringify(m.p).slice(0, 200) });
+      if (m.m && own.psid && m.p?.[0] === own.psid) { ownPerpMsg(m); continue; }
       if (!m.m || m.p?.[0] !== own.sid || !own.series) continue;
       if (m.m === 'timescale_update' || m.m === 'du') {
         const ser = Object.values(m.p[1] || {}).find(x => x && Array.isArray(x.s)); if (!ser) continue;
@@ -2111,7 +2148,7 @@ function ownConnect() {
         }
         ownHiLo(); if (own.loaded && m.m === 'du') ownSma(false);
         const newest = bars[bars.length - 1];
-        if (newest && (!own.last || newest.time >= own.last.time)) { own.last = newest; ownCountdown(); }   // older batches (history) must not move the label
+        if (newest && (!own.last || newest.time >= own.last.time)) { if (own.last?.time !== newest.time) ownPerpDraw(); own.last = newest; ownCountdown(); }   // older batches (history) must not move the label
         ownBusy();
       }
       if (m.m === 'symbol_error' || m.m === 'series_error') { toast(`${short(own.want?.sym || '')}: no chart data`); clog('error', 'chart: ' + m.m, { sym: own.want?.sym, p: JSON.stringify(m.p).slice(0, 200) }); }
@@ -2121,7 +2158,7 @@ function ownConnect() {
 }
 // Last-price label on the price axis, TradingView style: price, day change % and the bar-close countdown in one box
 // (the latter two per `state.chartOpts`, chart settings ⚙ at the bottom right). Countdown only for minute intervals.
-const chartOpts = () => ({ pct: true, countdown: true, sessions: true, volume: true, hilo: true, earnings: true, sma20: false, sma50: false, sma200: false, supertrend: false, rsi: false, ohlc: true, session: '24h', dayline: 'prev', ...(state.chartOpts || {}) });
+const chartOpts = () => ({ pct: true, countdown: true, sessions: true, volume: true, hilo: true, earnings: true, perp: true, sma20: false, sma50: false, sma200: false, supertrend: false, rsi: false, ohlc: true, session: '24h', dayline: 'prev', ...(state.chartOpts || {}) });
 function ownCountdown() {
   const cd = $('plabel'); if (!cd || !own.chart || !own.series) return;
   const b = own.last, y = b && own.active ? own.series.priceToCoordinate(b.close) : null;
@@ -2197,7 +2234,7 @@ function earningsLogical(t) {
   const sym = own.want?.sym, iv = own.want?.iv || state.interval, shift = own.intraday ? -new Date().getTimezoneOffset() * 60 : 0, last = own.data[own.data.length - 1], local = t + shift;
   if (local <= last.time) { let lo = 0, hi = own.data.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (own.data[m].time < local) lo = m + 1; else hi = m; } return lo; }
   const fut = futureTimes(last.time - shift, 2000, iv, sym), k = fut.findIndex(x => x >= t);
-  return own.data.length - 1 + (k < 0 ? Math.max(1, sessionBarsUntil(last.time - shift, t, iv, sym)) : k + 1);
+  return own.data.length - 1 + (own.perpN || 0) + (k < 0 ? Math.max(1, sessionBarsUntil(last.time - shift, t, iv, sym)) : k + 1);
 }
 function ownEarnings() {
   const el = $('ownChart'); if (!el || !own.series) return;
@@ -2422,6 +2459,7 @@ const CHART_OPTS = [
   ['volume', 'Volume', 'Volume bars along the bottom, colored by the candle.'],
   ['hilo', 'Visible high / low', 'Marks the highest and lowest bar in view with their prices.'],
   ['earnings', 'Earnings', 'An "E" on the time line at the last and the next earnings date.'],
+  ['perp', 'Perp after the close', 'While the US market is closed, the stock perpetual (Binance / OKX / Bitget) goes on in cyan candles after the last bar. Only a hint.'],
   ['sma20', 'SMA 20', '20-bar simple moving average (amber).'],
   ['sma50', 'SMA 50', '50-bar simple moving average (blue).'],
   ['sma200', 'SMA 200', '200-bar simple moving average (pink).'],
@@ -2440,6 +2478,7 @@ function setChartOpt(k, on) {
   else if (k === 'hilo') { ownHiLo(); ownVolLegend(); }
   else if (k === 'ohlc') ownOhlc();
   else if (k === 'earnings') ownEarnings();
+  else if (k === 'perp') ownPerpReq();
   else ownCountdown();   /* also redraws the day line */
 }
 // ---- Tool column + measure tool (desktop, own chart) ----
