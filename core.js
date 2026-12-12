@@ -58,6 +58,19 @@
   const perpMatches = (close, perp) => close > 0 && perp > 0 && Math.abs(perp / close - 1) < 0.25;
   const perpChange = (close, perp) => close > 0 && perp > 0 ? (perp / close - 1) * 100 : null;
 
+  // Oil pins while oil is closed (weekends, the daily break): Brent / WTI perpetuals (BZUSDT / CLUSDT on Binance, OKX,
+  // Bitget) trade 24/7. A pinned oil CFD or future maps to its perp base; the move is taken against the CFD's last price,
+  // minus the perp's premium over the CFD measured while both were live (`basis` = perp / CFD), so a contango gap of a few
+  // tenths of a percent doesn't show up as a weekend move.
+  const OIL_PERP = { UKOIL: 'BZ', BRENT: 'BZ', UKOUSD: 'BZ', BCOUSD: 'BZ', XBRUSD: 'BZ', 'BRN1!': 'BZ', 'BB1!': 'BZ', 'BZ1!': 'BZ',
+    USOIL: 'CL', WTI: 'CL', USOUSD: 'CL', XTIUSD: 'CL', WTICOUSD: 'CL', 'CL1!': 'CL', 'MCL1!': 'CL' };
+  const oilPerpBase = sym => OIL_PERP[String(sym || '').split(':').pop().toUpperCase()] || null;
+  const oilBasisOk = b => b > 0.95 && b < 1.05;
+  const oilMove = (close, perp, basis) => perpMatches(close, perp) ? ((perp / (close * (oilBasisOk(basis) ? basis : 1))) - 1) * 100 : null;
+  // Is the oil CFD itself closed? TradingView's session flag when it has one, otherwise no tick for 20 minutes (a live CFD
+  // ticks every few seconds).
+  const oilClosed = (session, lpTimeSec, now = Date.now()) => (session != null && session !== 'market') || (lpTimeSec > 0 && now - lpTimeSec * 1000 > 20 * 60000);
+
   // ---- Notification text ----
   // One format for every alert (page notes, system notifications and the relay's push): title
   // "<TICKER> above|below|buy|sell <limit>", body "<TICKER> <price> <±change %>" (VIX above 88 / VIX 88.1 +5.2%); numbers
@@ -280,6 +293,7 @@
   const TVCore = {
     fmtPrice, fmtStep, short, niceStep, nyParts, usPhase, noteText,
     US_HOLIDAYS, nyDate, usClosed, perpCandidates, perpMatches, perpChange,
+    oilPerpBase, oilBasisOk, oilMove, oilClosed,
     ALERT_KINDS, alertBucket, armed, crossed, armLine, wickOf, logNote, fireLine,
     followPair, followMove, followNote, followFire, followDue, oneFollow, checkLines,
     stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge,

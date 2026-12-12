@@ -470,6 +470,7 @@
   body.sess-open .pin.padd { background: var(--sess-open); } body.sess-pre .pin.padd { background: var(--sess-pre); }
   body.sess-post .pin.padd { background: var(--sess-post); } body.sess-night .pin.padd { background: var(--sess-night); }
   .pin .p { color: var(--text); }
+  .pin.pinp .p { color: #12b5cb; }   /* oil closed: price and % from the oil perp (oilPin) */
   .pin .v { font-weight: 600; }
   .pin.on { background: rgba(255, 255, 255, .08); }
   .top .sp { display: none; }           /* phones: the pins take the middle */
@@ -930,9 +931,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.15"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.16"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.15';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.16';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1447,6 +1448,7 @@ function wsConnect() {
       let m; try { m = JSON.parse(part); } catch (_) { continue; }
       if (m.m !== 'qsd') continue;
       if (perpBySym[m.p[1]?.n]) { perpOnMsg(m.p[1].n, m.p[1].s === 'ok' ? m.p[1].v : null); continue; }   // never reaches quotes / alerts
+      if (oilBySym[m.p[1]?.n]) { oilOnMsg(m.p[1].n, m.p[1].s === 'ok' ? m.p[1].v : null); continue; }   // oil perp: the pins only
       if (m.p[1]?.s !== 'ok') continue;
       lastData = Date.now();
       const n = m.p[1].n;
@@ -1508,7 +1510,7 @@ function wsSync() {
   if (quoteSource === 'poll') return pollNow();
   if (!ws || ws.readyState !== 1) return;
   const base = allSymbols();
-  const want = [...new Set([...(overnightNow() ? [...base, ...base.map(boatsOf).filter(Boolean)] : base), ...perpWant()])];
+  const want = [...new Set([...(overnightNow() ? [...base, ...base.map(boatsOf).filter(Boolean)] : base), ...perpWant(), ...oilWant()])];
   const add = want.filter(x => !wsSubscribed.includes(x)), del = wsSubscribed.filter(x => !want.includes(x));
   if (del.length) wsSend({ m: 'quote_remove_symbols', p: ['qs', ...del] });
   if (add.length) wsSend({ m: 'quote_add_symbols', p: ['qs', ...add] });
@@ -1580,6 +1582,58 @@ function perpQuote(ps) {
 let perpWas = null;
 function perpTick() { const on = perpOn(); if (on === perpWas) return; perpWas = on; wsSync(); if (syncExtCol()) render(); if (own.active) ownPerpReq(); }
 setInterval(perpTick, 30000);
+
+// Oil pins while oil is closed (weekend, daily break: TVCore.oilClosed on the CFD's own session / last tick): a pinned
+// UKOIL / USOIL (TVCore.oilPerpBase) takes its price and % from the Brent / WTI perpetual (`BZUSDT.P` / `CLUSDT.P`, probed
+// BINANCE → OKX → BITGET like the stock perps), shown in cyan. The move is against the CFD's last price, less the perp's
+// premium (`b` = perp / CFD) measured while both were live, so the pin doesn't jump at the close. Pins only: the list rows,
+// alerts and sentiment keep the CFD. The perp is subscribed all the time (one symbol) to keep the premium current. Per
+// device: `tvwl.oilperp.v1` = { BZ: { sym | i, at, b, bAt } }; follows the "Perp column on weekends" setting.
+const OIL_KEY = 'tvwl.oilperp.v1';
+let oilMap = {}; try { oilMap = JSON.parse(localStorage.getItem(OIL_KEY)) || {}; } catch (_) {}
+const oilRaw = {}, oilBySym = {};   // perp symbol → { lp, … } / → its base (BZ, CL)
+let oilSavedAt = 0;
+const oilSave = () => { oilSavedAt = Date.now(); try { localStorage.setItem(OIL_KEY, JSON.stringify(oilMap)); } catch (_) {} };
+addEventListener('pagehide', () => { if (Object.values(oilMap).some(m => m.bAt > oilSavedAt)) oilSave(); });
+const oilPins = b => pinList().filter(sy => TVCore.oilPerpBase(sy) === b);
+function oilWant() {
+  for (const k in oilBySym) delete oilBySym[k];
+  if (!perpCfg.on || quoteSource !== 'ws') return [];
+  const out = [];
+  for (const b of new Set(pinList().map(TVCore.oilPerpBase).filter(Boolean))) {
+    const c = TVCore.perpCandidates(b);
+    if (oilMap[b] && !oilMap[b].sym && oilMap[b].i >= c.length && Date.now() - oilMap[b].at >= PERP_RETRY_MS) delete oilMap[b];   // none last week: ask again
+    const ps = oilMap[b]?.sym || c[oilMap[b]?.i || 0];
+    if (ps) { oilBySym[ps] = b; out.push(ps); }
+  }
+  return out;
+}
+function oilOnMsg(n, v) {
+  const b = oilBySym[n], m = oilMap[b];
+  if (!v) { if (!m?.sym || m.sym === n) { oilMap[b] = { i: (m?.i || 0) + 1, at: Date.now() }; oilSave(); clearTimeout(perpNext.timer); perpNext.timer = setTimeout(wsSync, 500); } return; }
+  const r = oilRaw[n] = Object.assign(oilRaw[n] || {}, v);
+  if (r.lp == null) return;
+  const pin = oilPins(b).find(sy => raw[sy]?.lp != null), q = pin && raw[pin];
+  if (!m?.sym) {
+    if (!q) return;   // wait for the CFD's price to check against
+    if (TVCore.perpMatches(q.lp, r.lp)) { oilMap[b] = { sym: n, at: Date.now() }; oilSave(); clog('info', 'oil perp found', { b, n }); }
+    else { clog('info', 'oil perp rejected', { b, n, lp: r.lp, close: q.lp }); oilMap[b] = { i: (m?.i || 0) + 1, at: Date.now() }; oilSave(); clearTimeout(perpNext.timer); perpNext.timer = setTimeout(wsSync, 500); return; }
+  }
+  if (q && !oilIsClosed(pin) && TVCore.perpMatches(q.lp, r.lp)) {   // both live: remember the premium (saved at most once a minute)
+    const first = !oilMap[b].bAt; Object.assign(oilMap[b], { b: r.lp / q.lp, bAt: Date.now() });
+    if (first || Date.now() - oilSavedAt > 60000) oilSave();
+  }
+  renderPins();
+}
+const oilIsClosed = sym => { const r = raw[sym]; return !!r && r.lp != null && TVCore.oilClosed(r.current_session, r.lp_time); };
+// a pin's perp view while oil is closed: { p: implied CFD price, c: move since the close, ps, lp } or null
+function oilPin(sym) {
+  const b = TVCore.oilPerpBase(sym); if (!b || !perpCfg.on || !oilIsClosed(sym)) return null;
+  const m = oilMap[b], ps = m?.sym, lp = ps && oilBySym[ps] && oilRaw[ps]?.lp, close = raw[sym].lp;
+  const basis = m?.bAt && Date.now() - m.bAt < PERP_RETRY_MS ? m.b : null;   // a premium older than a week is stale (roll)
+  const c = lp ? TVCore.oilMove(close, lp, basis) : null;
+  return c == null ? null : { p: close * (1 + c / 100), c, ps, lp, basis };
+}
 let renderTimer = null;
 function onQuote(sym, v) {
   if (qCached.size && qCached.has(sym) && Object.keys(v).length) { qCached.delete(sym); qLiveAt = qLiveAt || Date.now(); }   // a live answer replaces the saved one
@@ -3638,7 +3692,7 @@ function renderPins() {
       + `<button class="pin padd" data-act="pin-add" title="Pin a symbol" aria-label="Pin a symbol">${PLUS}</button>`;
   }
   for (const b of el.querySelectorAll('[data-sym]')) {
-    const sym = b.dataset.sym, q = quotes[sym], last = q ? (!regular && q.ep != null ? q.ep : q.p) : null, v = b.querySelector('.v'), pr = b.querySelector('.p');
+    const sym = b.dataset.sym, op = oilPin(sym), q = op || quotes[sym], last = op ? op.p : q ? (!regular && q.ep != null ? q.ep : q.p) : null, v = b.querySelector('.v'), pr = b.querySelector('.p');   // oil closed: the perp (cyan)
     const t = q ? pct(q.c) : '', px = last == null ? '' : last >= 1000 ? Math.round(last).toLocaleString('en-US') : fmtPrice(last);   // big prices without decimals
     if (v.textContent !== t) v.textContent = t;
     if (pr.textContent !== px) {   // flash the price on change, colored by direction
@@ -3647,7 +3701,8 @@ function renderPins() {
     }
     if (last != null) b.dataset.last = last;
     v.className = 'v ' + (q ? dir(q.c) : '');
-    b.title = sym;
+    b.title = op ? `${sym} closed. ${op.ps} ${fmtPrice(op.lp)}: ${pct(op.c)} since the close ${fmtPrice(raw[sym].lp)}${op.basis ? ', less its premium' : ''}. Only a hint.` : sym;
+    b.classList.toggle('pinp', !!op);
     b.classList.toggle('on', sym === state.symbol);
     b.classList.toggle('cached', qIsCached(sym));
   }
@@ -4192,7 +4247,7 @@ function openSettings() {
     ${[['alertSound', 'Alert sound', 'Alerts and buy / sell points. Rising for an upward cross, falling for a downward one.', 'alert'], ['followSound', 'Follow sound', 'Follow alerts, each time the pair moves.', 'follow']].map(([k, t, d, kind]) => `<div class="setrow snd"><span><b>${t}</b><small>${d}</small></span><select class="field" data-snd-key="${k}">${SOUNDS.map(x => `<option value="${x.id}"${defaultSound(kind) === x.id ? ' selected' : ''}>${x.name}</option>`).join('')}<option value="off"${defaultSound(kind) === 'off' ? ' selected' : ''}>Off</option></select><button class="ib" data-snd="1" title="Play upward">▲</button><button class="ib" data-snd="-1" title="Play downward">▼</button></div>`).join('')}
     <label class="setrow"><span><b>Own chart for all symbols</b><small>Draw every chart ourselves (TradingView data, Lightweight Charts) instead of the TradingView widget. Lighter and faster; no drawing tools or indicators.</small></span><input type="checkbox" id="ownAll"${state.ownChart ? ' checked' : ''}></label>
     ${altSettingsHtml()}
-    <label class="setrow"><span><b>Perp column on weekends</b><small>While the US market is closed (weekends, holidays), a Perp column shows each stock's perpetual on Binance / OKX / Bitget against the last close, where one exists. Only a hint: no alerts, not in sentiment.</small></span><input type="checkbox" id="perpOn"${perpCfg.on ? ' checked' : ''}></label>
+    <label class="setrow"><span><b>Perp column on weekends</b><small>While the US market is closed (weekends, holidays), a Perp column shows each stock's perpetual on Binance / OKX / Bitget against the last close, where one exists. A pinned UKOIL / USOIL follows the oil perp (cyan) while oil is closed. Only a hint: no alerts, not in sentiment.</small></span><input type="checkbox" id="perpOn"${perpCfg.on ? ' checked' : ''}></label>
     <div class="setrow ntf" id="ntfRow"><span><b>Notifications</b><small></small></span><button class="btn" data-ntf></button></div>
     <div class="about"><span>tv-watchlist v${APP_VERSION} · charts by <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></span><button class="btn link" data-act="reconnect">Reconnect quotes</button></div>`);
   renderSyncBox();
@@ -4211,7 +4266,7 @@ function openSettings() {
     }
     sysNotify('Test notification', 'Alerts will show like this.', state.symbol, true);
   });
-  $('perpOn').addEventListener('change', e => { perpCfg.on = e.target.checked; try { localStorage.setItem(PERP_KEY, JSON.stringify(perpCfg)); } catch (_) {} perpTick(); });
+  $('perpOn').addEventListener('change', e => { perpCfg.on = e.target.checked; try { localStorage.setItem(PERP_KEY, JSON.stringify(perpCfg)); } catch (_) {} perpTick(); wsSync(); renderPins(); });
   $('ownAll').addEventListener('change', e => {
     state.ownChart = e.target.checked; save();
     if (!state.ownChart && !$('tv_chart').querySelector('iframe')) mountChart();
