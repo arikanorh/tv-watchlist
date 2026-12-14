@@ -930,9 +930,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.15"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.16"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.15';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.16';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -3458,7 +3458,18 @@ const rowHtml = (sym, gi, i = -1, n = 0) => `<div class="row${sym === state.symb
 <button class="fl" data-act="row-flag" title="Flag: click to change the color" aria-label="Flag"></button>
     <span class="sym"><b>${esc(short(sym))}</b><i class="stl" aria-label="No data"></i>${isBist(sym) ? TR_FLAG : ''}<i class="earn" hidden></i><span class="etw"></span><i class="erep" hidden>E</i><span class="alr"></span></span><span class="px"></span><span class="chg"></span><span class="ext"></span><span class="pp"></span>
 </div>`;
-let lastSortRender = 0, lastSortKey = '', lastRank = {};
+let lastSortRender = 0, lastSortKey = '', lastRank = {}, lastSortCached = false, sortTimer = null;
+// Trailing re-sort: a tick inside the 3 s window only patches the cells, so the last values that came in (the first live
+// snapshot right after a cold start from cache, the final ticks before a quiet market) would otherwise never reorder the rows.
+function scheduleSort() {
+  if (sortTimer) return;
+  sortTimer = setTimeout(() => {
+    sortTimer = null;
+    if (!state.sort) return;
+    if (press || !$('sheet').hidden) return scheduleSort();   // not under a finger or an open sheet: try again shortly
+    renderRows();
+  }, lastSortCached ? 400 : Math.max(1000, lastSortRender + 3000 - Date.now()));   // rows still in the saved order: sort as soon as the snapshot is in
+}
 const MV_ARROW = '<svg viewBox="0 0 10 10"><path d="M5 1.5 9 7.5H1z" fill="currentColor"/></svg>';
 function renderRows() {
   syncExtCol();
@@ -3479,7 +3490,8 @@ function renderRows() {
     const rest = all.filter(sy => !pinned.has(sy)).sort(byKey);   // everything in a section is sorted
     // Arrows only for the symbols that actually jumped: the longest run that kept its old relative order stays quiet
     // (so one big mover doesn't light up every row it passed). None on list / sort switch; adds/removes don't count.
-    const sortKey = l.id + '|' + sort, both = sortKey === lastSortKey ? rest.filter(sy => sy in lastRank) : [], moved = {};
+    // also none when the old order came from the saved quotes (cold start): the first live order isn't a move
+    const sortKey = l.id + '|' + sort, both = sortKey === lastSortKey && !lastSortCached ? rest.filter(sy => sy in lastRank) : [], moved = {};
     const r = both.map(sy => lastRank[sy]), len = r.map(() => 1), prev = r.map(() => -1);
     for (let i = 0; i < r.length; i++) for (let j = 0; j < i; j++) if (r[j] < r[i] && len[j] + 1 > len[i]) { len[i] = len[j] + 1; prev[i] = j; }
     const keep = new Set();
@@ -3487,7 +3499,8 @@ function renderRows() {
     const oldIdx = Object.fromEntries([...both].sort((a, b) => lastRank[a] - lastRank[b]).map((sy, i) => [sy, i]));
     both.forEach((sy, i) => { if (!keep.has(sy)) moved[sy] = i < oldIdx[sy] ? 'up' : 'down'; });
     html += ghHtml(sort === 'ext' ? 'By ext' : sort === 'perp' ? 'By perp' : 'By change', rest.length, null, false, true) + rest.map(sy => rowHtml(sy, giOf(sy)).replace('</b>', moved[sy] ? `</b><i class="mv ${moved[sy]}">${MV_ARROW}</i>` : '</b>')).join('');
-    lastSortRender = Date.now(); lastSortKey = sortKey; lastRank = Object.fromEntries(rest.map((sy, i) => [sy, i]));
+    lastSortRender = Date.now(); lastSortKey = sortKey; lastRank = Object.fromEntries(rest.map((sy, i) => [sy, i])); lastSortCached = !qLiveAt && qCached.size > 0;
+    clearTimeout(sortTimer); sortTimer = null;
   } else {
     const single = l.groups.length === 1, first = l.groups.findIndex(g => !g.auto);
     l.groups.forEach((g, gi) => {
@@ -3691,7 +3704,7 @@ function renderQuotes() {
   // In sorted view, re-order at most every 3 s and never under a finger or an open sheet.
   if (syncExtCol() && state.sort) renderRows();   // the Ext / Perp column just came or went (a quote's type, market closed): re-sort
   else if (state.sort && Date.now() - lastSortRender > 3000 && !press && $('sheet').hidden) renderRows();
-  else patchRows(true);
+  else { patchRows(true); if (state.sort) scheduleSort(); }   // throttled: re-sort once the 3 s are up
   if (!press) { updateEarnings(); updatePoints(); }
   checkAlerts(); renderNotes(); drawerTick();
   patchChips();
