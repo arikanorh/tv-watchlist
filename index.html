@@ -931,9 +931,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.18"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.19"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.18';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.19';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -2929,7 +2929,7 @@ function drawerTick() {
 }
 (() => {
   const dr = $('drawer'), at = el => { const r = el.closest('[data-id]'); if (!r) return {}; const sym = r.dataset.sym; return { sym, ln: symRays(sym).find(x => x.id === r.dataset.id) }; };
-  const goTo = sym => { if (isPhone()) closeDrawer(); if (sym !== state.symbol) selectSymbol(sym, false); };
+  const goTo = sym => { if (isPhone()) closeDrawer(); selectSymbol(sym); };   // phones: straight to the chart
   const commit = () => {
     const inp = $('arIn'); if (!inp) return; const { sym, ln } = at(inp); drawer.editing = null;
     const v = parseFloat(inp.value.replace(',', '.')); if (ln && isFinite(v) && v > 0 && v !== ln.p) { ln.p = v; armRay(sym, ln); setRays(sym, [...symRays(sym)]); }
@@ -3228,7 +3228,7 @@ function onNoteClick(e) {
   const ed = e.target.closest('[data-note-edit]'); if (ed) { openAlerts(ed.dataset.noteEdit); return; }
   const x = e.target.closest('[data-note-x]'), all = e.target.closest('[data-note-all]'), go = e.target.closest('[data-note-sym]');
   if (x || all) { (all ? noteItems().map(n => n.key) : [x.dataset.noteX]).forEach(ackNote); save(); patchRows(false); renderNotes(); return; }
-  if (go && go.dataset.noteSym !== state.symbol) selectSymbol(go.dataset.noteSym, false);
+  if (go) selectSymbol(go.dataset.noteSym);   // phones switch to the chart (also when it is already this symbol)
 }
 // Chart settings: a context-style menu next to the ⚙ on desktop (click toggles, stays open), a sheet on phones.
 function openChartOpts(at) {   // at = {x, y} inside #ownChart (right-click), otherwise beside the gear
