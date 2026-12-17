@@ -931,9 +931,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.16"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.18"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.16';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.18';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1003,17 +1003,6 @@ function ensureEarnings(s) {
   s.lists = [...s.lists.filter(x => x !== l), l];
   return l;
 }
-// The Points list (auto: 'points', the last list, after Earnings): every symbol with a buy / sell point, in a "Buy" and a "Sell"
-// group, each sorted by how far the price still is from its nearest point (inside a zone first). Rebuilt from
-// state.lines by updatePoints and never synced itself (the lines are). Created / kept in place by ensurePoints.
-function ensurePoints(s) {
-  let l = s.lists.find(x => x.auto === 'points');
-  if (!l) l = { id: 'points', name: 'Points', summary: true, auto: 'points', groups: [] };
-  for (const [k, n] of [['buy', 'Buy'], ['sell', 'Sell']]) if (!l.groups.some(g => g.auto === k)) l.groups.push({ name: n, auto: k, collapsed: false, symbols: [] });
-  l.groups = ['buy', 'sell'].map(k => l.groups.find(g => g.auto === k));
-  s.lists = [...s.lists.filter(x => x !== l), l];
-  return l;
-}
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
@@ -1036,11 +1025,14 @@ function load() {
       for (const k of ['pinned', 'hudHidden', 'histRange', 'panelWidth', 'mview']) delete s[k];
       if (!['list', 'chart'].includes(s.view)) s.view = 'list';
       if (!s.flags || typeof s.flags !== 'object') s.flags = {};
-      ensureEarnings(s); ensurePoints(s);
+      // The Points list (auto: 'points', target icon) was removed in v19.17: drop it from stored state.
+      s.lists = s.lists.filter(l => l.auto !== 'points');
+      if (s.activeListId === 'points') s.activeListId = s.lists[0]?.id;
+      ensureEarnings(s);
       return s;
     }
   } catch (_) {}
-  const s = seed(); s.flags = {}; s.ownChart = true; s.migrated = ['own-chart-default']; ensureEarnings(s); ensurePoints(s); return s;
+  const s = seed(); s.flags = {}; s.ownChart = true; s.migrated = ['own-chart-default']; ensureEarnings(s); return s;
 }
 let state = load();
 function save() {
@@ -1058,7 +1050,7 @@ function save() {
 var syncTimer = null, syncStatus = { st: 'idle', at: 0, msg: '' }, syncLast = null;
 const SYNC_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const syncApi = () => (new URLSearchParams(location.search).get('sync_api') || RELAY_WS.replace(/^wss:/, 'https:').replace(/\/$/, '')) + '/state/';
-const syncShape = lists => lists.filter(l => l.auto !== 'points').map(l => ({ id: l.id, name: l.name, summary: l.summary, ...(l.auto ? { auto: l.auto } : {}),
+const syncShape = lists => lists.map(l => ({ id: l.id, name: l.name, summary: l.summary, ...(l.auto ? { auto: l.auto } : {}),
   groups: l.groups.filter(g => !g.auto).map(g => ({ name: g.name, symbols: g.symbols })) }));
 const syncDoc = () => ({ lists: syncShape(state.lists), flags: state.flags || {}, sort: state.sort || null, lines: state.lines || {}, seen: state.seen || {}, pins: state.pins || null, notifLog: state.notifLog || [] });
 const syncJson = () => JSON.stringify(syncDoc());
@@ -1210,7 +1202,6 @@ function syncAdopt(remote, notify = true, base = remote) {
   const autoGroups = state.lists.find(l => l.auto === 'earnings')?.groups.filter(g => g.auto) || [];
   state.lists = remote.lists.map(l => ({ ...l, groups: l.groups.filter(g => !g.auto).map(g => ({ name: g.name, symbols: g.symbols, collapsed: collapsed.has(l.id + '|' + g.name) })) }));
   const el = ensureEarnings(state); for (const a of autoGroups) { const g = el.groups.find(x => x.auto === a.auto); if (g) g.symbols = a.symbols; }
-  ensurePoints(state); updatePoints(false);
   if (remote.flags && typeof remote.flags === 'object') state.flags = remote.flags;
   if ('sort' in remote) state.sort = ['chg', 'ext', 'perp'].includes(remote.sort) ? remote.sort : null;   // the Chg% / Ext sort travels too
   if (remote.lines && typeof remote.lines === 'object') { state.lines = remote.lines; oneFollow(state.lines); }   // chart lines and alerts too (one follow pair per symbol)
@@ -2839,7 +2830,7 @@ function armRay(sym, ln) {
   TVCore.armLine(ln, livePrice(sym) ?? (own.want?.sym === sym ? own.last?.close : null));
 }
 const alertSyms = () => Object.keys(state.lines || {}).filter(s => state.lines[s].some(l => l.k));
-function alertsChanged() { wsSync(); updatePoints(); patchRows(false); renderNotes(); if (drawer.open && !drawer.editing) paintDrawer(); }
+function alertsChanged() { wsSync(); patchRows(false); renderNotes(); if (drawer.open && !drawer.editing) paintDrawer(); }
 // ---- Follow alerts ----
 // A pair of lines (k: 'follow', same group g, step s): one step below and one above a centre. Whichever is crossed fires a
 // note and the pair re-centres on that level — stepping on while the price is already past further levels — so it keeps
@@ -3008,12 +2999,12 @@ function checkAlerts() {
   }
   if (fired) { save(); ownRays(); alertsChanged(); }
 }
-function alertIcons(sym, only) {   // only: 'buy' / 'sell' — the tag for that kind (rows of the Points list's groups)
+function alertIcons(sym) {
   const L = state.lines?.[sym]; if (!L) return '';
   const pick = k => L.filter(l => l.k === k);
   // One B / S tag for the nearest buy or sell point with how far the price still has to move ("B 7.6%"); plain until the
   // price is in a zone (at or below a buy point, at or above a sell point), then filled green / red with just the letter.
-  const p = livePrice(sym), pts = L.filter(l => only ? l.k === only : l.k === 'buy' || l.k === 'sell');
+  const p = livePrice(sym), pts = L.filter(l => l.k === 'buy' || l.k === 'sell');
   const near = () => {
     if (!pts.length) return '';
     const all = pts.map(l => ({ l, d: p == null ? null : (l.k === 'buy' ? p - l.p : l.p - p) / p * 100 }));   // % left to go; ≤ 0 = in the zone
@@ -3332,7 +3323,7 @@ const LIST_ICONS = {
   eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
 };
 const LIST_ICON_BY_ID = { abd: 'us', inci: 'pearl', tr: 'tr', krip: 'btc', zorning: 'eye' };
-const LIST_ICON = { points: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></svg>', earnings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>' };
+const LIST_ICON = { earnings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>' };
 function listTag(l) {
   if (LIST_ICON[l.auto]) return LIST_ICON[l.auto];
   const ic = LIST_ICONS[l.icon || LIST_ICON_BY_ID[l.id]]; if (ic) return ic;
@@ -3512,14 +3503,24 @@ const rowHtml = (sym, gi, i = -1, n = 0) => `<div class="row${sym === state.symb
 <button class="fl" data-act="row-flag" title="Flag: click to change the color" aria-label="Flag"></button>
     <span class="sym"><b>${esc(short(sym))}</b><i class="stl" aria-label="No data"></i>${isBist(sym) ? TR_FLAG : ''}<i class="earn" hidden></i><span class="etw"></span><i class="erep" hidden>E</i><span class="alr"></span></span><span class="px"></span><span class="chg"></span><span class="ext"></span><span class="pp"></span>
 </div>`;
-let lastSortRender = 0, lastSortKey = '', lastRank = {};
+let lastSortRender = 0, lastSortKey = '', lastRank = {}, lastSortCached = false, sortTimer = null;
+// Trailing re-sort: a tick inside the 3 s window only patches the cells, so the last values that came in (the first live
+// snapshot right after a cold start from cache, the final ticks before a quiet market) would otherwise never reorder the rows.
+function scheduleSort() {
+  if (sortTimer) return;
+  sortTimer = setTimeout(() => {
+    sortTimer = null;
+    if (!state.sort) return;
+    if (press || !$('sheet').hidden) return scheduleSort();   // not under a finger or an open sheet: try again shortly
+    renderRows();
+  }, lastSortCached ? 400 : Math.max(1000, lastSortRender + 3000 - Date.now()));   // rows still in the saved order: sort as soon as the snapshot is in
+}
 const MV_ARROW = '<svg viewBox="0 0 10 10"><path d="M5 1.5 9 7.5H1z" fill="currentColor"/></svg>';
 function renderRows() {
   syncExtCol();
   const l = activeList(), all = flatSymbols(l), sort = sortBy();
   let html = '';
   if (!all.length && !l.auto) html = '<div class="empty">This list is empty.</div>';
-  else if (!all.length && l.auto === 'points') html = '<div class="empty">No buy or sell points yet. Right-click the chart → Horizontal ray → Buy point / Sell point, or a row → Alerts.</div>';
   else if (state.sort) {
     // One group, biggest Chg% (or Ext) first.
     const giOf = sy => l.groups.findIndex(g => g.symbols.includes(sy)), key = sort === 'ext' ? 'e' : 'c';
@@ -3533,7 +3534,8 @@ function renderRows() {
     const rest = all.filter(sy => !pinned.has(sy)).sort(byKey);   // everything in a section is sorted
     // Arrows only for the symbols that actually jumped: the longest run that kept its old relative order stays quiet
     // (so one big mover doesn't light up every row it passed). None on list / sort switch; adds/removes don't count.
-    const sortKey = l.id + '|' + sort, both = sortKey === lastSortKey ? rest.filter(sy => sy in lastRank) : [], moved = {};
+    // also none when the old order came from the saved quotes (cold start): the first live order isn't a move
+    const sortKey = l.id + '|' + sort, both = sortKey === lastSortKey && !lastSortCached ? rest.filter(sy => sy in lastRank) : [], moved = {};
     const r = both.map(sy => lastRank[sy]), len = r.map(() => 1), prev = r.map(() => -1);
     for (let i = 0; i < r.length; i++) for (let j = 0; j < i; j++) if (r[j] < r[i] && len[j] + 1 > len[i]) { len[i] = len[j] + 1; prev[i] = j; }
     const keep = new Set();
@@ -3541,17 +3543,18 @@ function renderRows() {
     const oldIdx = Object.fromEntries([...both].sort((a, b) => lastRank[a] - lastRank[b]).map((sy, i) => [sy, i]));
     both.forEach((sy, i) => { if (!keep.has(sy)) moved[sy] = i < oldIdx[sy] ? 'up' : 'down'; });
     html += ghHtml(sort === 'ext' ? 'By ext' : sort === 'perp' ? 'By perp' : 'By change', rest.length, null, false, true) + rest.map(sy => rowHtml(sy, giOf(sy)).replace('</b>', moved[sy] ? `</b><i class="mv ${moved[sy]}">${MV_ARROW}</i>` : '</b>')).join('');
-    lastSortRender = Date.now(); lastSortKey = sortKey; lastRank = Object.fromEntries(rest.map((sy, i) => [sy, i]));
+    lastSortRender = Date.now(); lastSortKey = sortKey; lastRank = Object.fromEntries(rest.map((sy, i) => [sy, i])); lastSortCached = !qLiveAt && qCached.size > 0;
+    clearTimeout(sortTimer); sortTimer = null;
   } else {
     const single = l.groups.length === 1, first = l.groups.findIndex(g => !g.auto);
     l.groups.forEach((g, gi) => {
-      if ((g.auto === 'reported' || g.auto === 'buy' || g.auto === 'sell') && !g.symbols.length) return;   // shown only when they have something
+      if (g.auto === 'reported' && !g.symbols.length) return;   // shown only when they have something
       if (!single && !(gi === first && !g.name)) html += ghHtml(g.name, g.symbols.length, gi, g.collapsed, false);
       if (single || !g.collapsed) html += g.symbols.map((sy, i) => rowHtml(sy, gi, i, g.symbols.length)).join('');
       if (g.auto === true && !g.symbols.length && !g.collapsed) html += '<div class="empty">No earnings within 7 days in your lists.</div>';
     });
   }
-  // every list ends with its add row (symbols go to the last group) — except Earnings and Points, which only fill themselves
+  // every list ends with its add row (symbols go to the last group) — except Earnings, which only fills itself
   if (!l.auto) html += `<div class="addrow"><button data-act="add" title="Add symbol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add Symbol</button><button class="sec" data-act="add-section" title="New section"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add Section</button></div>`;
   $('rows').innerHTML = html;
   patchRows(false);
@@ -3626,7 +3629,7 @@ function patchRows(withFlash = true) {
       tag.title = 'Earnings ' + new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + (earnTiming(sym) ? ', ' + earnTiming(sym) : ''); }
     const etw = row.querySelector('.etw'), icon = show && earnsThisSession(t) ? earnTimingIcon(sym) : '';   // moon / sun only when it reports this session
     if (etw && etw.innerHTML !== icon) etw.innerHTML = icon;
-    const pg = activeList().groups[+row.dataset.g]?.auto, al = row.querySelector('.alr'), ah = alertIcons(sym, pg === 'buy' || pg === 'sell' ? pg : null); if (al && al.dataset.h !== ah) { al.dataset.h = ah; al.innerHTML = ah; }   // compared by source: re-setting would restart the bell's ring
+    const al = row.querySelector('.alr'), ah = alertIcons(sym); if (al && al.dataset.h !== ah) { al.dataset.h = ah; al.innerHTML = ah; }   // compared by source: re-setting would restart the bell's ring
     const er = row.querySelector('.erep'), done = reportedRecently(sym);   // reported in the last 2 days: green beat, red miss
     if (er) { er.hidden = !done; if (done) { const e = resultsPending(sym) ? null : earnResult(sym);
       er.className = 'erep ' + (e?.beat == null ? '' : e.beat ? 'beat' : 'miss');
@@ -3657,25 +3660,9 @@ function earnResultHtml(sym) {   // EPS and revenue: actual vs estimate, surpris
   const row = (k, a, est, s, f) => a == null && est == null ? '' : `<div><span>${k}</span><b>${a != null ? f(a) : '–'}</b><small>est ${est != null ? f(est) : '–'}</small>${surp(s)}</div>`;
   return row('EPS', e.eps, e.epsE, e.epsS, v => num(v, 2)) + row('Revenue', e.rev || null, e.revE || null, e.revS, fmtBig);
 }
-function updatePoints(render = true) {
-  const l = state.lists.find(x => x.auto === 'points'); if (!l) return;
-  let changed = false;
-  for (const g of l.groups) {
-    const next = Object.entries(state.lines || {}).map(([sym, L]) => {
-      const a = L.filter(x => x.k === g.auto); if (!a.length) return null;
-      const p = livePrice(sym);
-      return [sym, p == null ? Infinity : Math.min(...a.map(x => (g.auto === 'buy' ? p - x.p : x.p - p) / p))];   // share of the price left to go; ≤ 0 = in the zone
-    }).filter(Boolean).sort((a, b) => a[1] - b[1]).map(x => x[0]);
-    if (next.join() !== g.symbols.join()) { g.symbols = next; changed = true; }
-  }
-  if (!changed || !render) return;
-  save();
-  if (activeList() === l) renderRows();
-  patchChips();
-}
 function updateEarnings() {
   const l = state.lists.find(x => x.auto === 'earnings'), g = l?.groups.find(x => x.auto === true), gr = l?.groups.find(x => x.auto === 'reported'); if (!g) return;
-  const pool = [...new Set(state.lists.filter(x => x !== l && x.auto !== 'points').flatMap(flatSymbols))];
+  const pool = [...new Set(state.lists.filter(x => x !== l).flatMap(flatSymbols))];
   const done = pool.filter(reportedRecently).sort((a, b) => lastEarnings(b) - lastEarnings(a));
   const next = pool.filter(sy => !done.includes(sy) && (d => d != null && d >= 0 && d <= 7)(earningsDays(sy))).sort((a, b) => earningsDays(a) - earningsDays(b));
   if (next.join() === g.symbols.join() && (!gr || done.join() === gr.symbols.join())) return;
@@ -3746,8 +3733,8 @@ function renderQuotes() {
   // In sorted view, re-order at most every 3 s and never under a finger or an open sheet.
   if (syncExtCol() && state.sort) renderRows();   // the Ext / Perp column just came or went (a quote's type, market closed): re-sort
   else if (state.sort && Date.now() - lastSortRender > 3000 && !press && $('sheet').hidden) renderRows();
-  else patchRows(true);
-  if (!press) { updateEarnings(); updatePoints(); }
+  else { patchRows(true); if (state.sort) scheduleSort(); }   // throttled: re-sort once the 3 s are up
+  if (!press) updateEarnings();
   checkAlerts(); renderNotes(); drawerTick();
   patchChips();
   renderHeader();
@@ -4000,7 +3987,7 @@ function addSymbol(sym) {
   const l = activeList();
   sym = sym.trim().toUpperCase();
   if (!sym) return;
-  if (l.auto) { toast(`${l.name} fills itself`); return; }   // Earnings / Points take no symbols by hand
+  if (l.auto) { toast(`${l.name} fills itself`); return; }   // Earnings takes no symbols by hand
   if (flatSymbols(l).includes(sym)) { toast(`${short(sym)} is already in ${l.name}`); return; }
   if (!l.groups.length) l.groups.push({ name: 'Main', collapsed: false, symbols: [] });
   const g = l.groups[l.groups.length - 1];
@@ -4318,7 +4305,7 @@ function renderListManager() {
     e.preventDefault();
     const name = $('lmname').value.trim(); if (!name) return;
     const l = { id: 'l' + uid(), name, summary: true, groups: [{ name: 'Main', collapsed: false, symbols: [] }] };
-    state.lists.push(l); ensureEarnings(state); ensurePoints(state); state.activeListId = l.id; save(); render(); renderListManager();
+    state.lists.push(l); ensureEarnings(state); state.activeListId = l.id; save(); render(); renderListManager();
     toast(`${name} created`);
   });
 }

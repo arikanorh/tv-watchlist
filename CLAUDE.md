@@ -28,7 +28,7 @@ Where to read more:
 
 Details for every point below are in `docs/ARCHITECTURE.md`.
 
-- **State**: one `state` object in `localStorage` `tvwl.state.v2`; `load()` runs fixes and one-time migrations (recorded in `state.migrated`). Bumping `KEY` would reset everyone's lists. Two auto lists sit at the end and fill themselves: **Earnings** (Reported / Upcoming) and **Points** (Buy / Sell); they can't be edited by hand.
+- **State**: one `state` object in `localStorage` `tvwl.state.v2`; `load()` runs fixes and one-time migrations (recorded in `state.migrated`). Bumping `KEY` would reset everyone's lists. One auto list sits at the end and fills itself: **Earnings** (Reported / Upcoming); it can't be edited by hand. (The Points list was removed in v19.17.)
 - **Layout**: mobile first. Phones show one pane at a time (`body[data-view]` = `list` / `chart`) with the list dock at the bottom; at ≥768px `body` is a grid (list 380px | optional details 300px | chart). `placeTools` moves the same nodes between the phone and desktop spots, so check both widths.
 - **Interactions**: one delegated `click` handler on `document` dispatches on `data-act`. Sheets go through `openSheet` / `closeSheet` (bottom sheets on phones, dialogs on desktop). Destructive actions ask for a second tap and offer undo.
 - **Charts**: the TradingView widget (symbol / interval via the iframe postMessage API, never a reload) and our own Lightweight Charts chart on TradingView's chart websocket. The own chart is the default and the only one with rays, alerts, follow alerts, RSI, measure and long press.
