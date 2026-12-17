@@ -36,3 +36,33 @@ test('perp candidates and the price sanity check', () => {
   assert.equal(perpChange(200, 202).toFixed(2), '1.00');
   assert.equal(perpChange(0, 202), null);
 });
+
+test('oil pins map to the Brent / WTI perps', () => {
+  const { oilPerpBase } = TVCore;
+  assert.equal(oilPerpBase('FX:UKOIL'), 'BZ');
+  assert.equal(oilPerpBase('TVC:UKOIL'), 'BZ');
+  assert.equal(oilPerpBase('ICEEUR:BRN1!'), 'BZ');
+  assert.equal(oilPerpBase('TVC:USOIL'), 'CL');
+  assert.equal(oilPerpBase('NYMEX:CL1!'), 'CL');
+  assert.equal(oilPerpBase('TVC:VIX'), null);
+  assert.deepEqual(TVCore.perpCandidates('BZ'), ['BINANCE:BZUSDT.P', 'OKX:BZUSDT.P', 'BITGET:BZUSDT.P']);
+});
+
+test('oil move takes the perp premium out', () => {
+  const { oilMove } = TVCore;
+  assert.ok(Math.abs(oilMove(70, 71.4) - 2) < 1e-9, 'no basis: plain ratio');
+  assert.ok(Math.abs(oilMove(70, 70.7, 1.01)) < 1e-9, 'perp 1% over the CFD at the close: no move');
+  assert.ok(Math.abs(oilMove(70, 72.114, 1.01) - 2) < 1e-9);
+  assert.ok(Math.abs(oilMove(70, 71.4, 1.2) - 2) < 1e-9, 'an absurd basis is ignored');
+  assert.equal(oilMove(70, 3), null, 'not oil');
+});
+
+test('oil closed: session flag, else 20 minutes without a tick', () => {
+  const { oilClosed } = TVCore, now = 1_800_000_000_000, s = now / 1000;
+  assert.equal(oilClosed('market', s - 60, now), false);
+  assert.equal(oilClosed('out_of_session', s - 60, now), true);
+  assert.equal(oilClosed(undefined, s - 60, now), false);
+  assert.equal(oilClosed(undefined, s - 21 * 60, now), true);
+  assert.equal(oilClosed('market', s - 21 * 60, now), true, 'flag says market but nothing ticks');
+  assert.equal(oilClosed(undefined, undefined, now), false);
+});
