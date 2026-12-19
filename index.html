@@ -931,9 +931,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.20"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.21"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.20';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.21';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -1467,7 +1467,7 @@ const listHasExt = l => flatSymbols(l).some(canExt);
 // the sort that applies to the active list: Ext sort falls back to Chg% where the list has no Ext column
 const sortBy = () => state.sort === 'ext' && document.body.classList.contains('noext') ? 'chg' : state.sort === 'perp' && !document.body.classList.contains('perp') ? 'chg' : state.sort;
 function syncExtCol() {
-  const no = !listHasExt(activeList()), pp = !no && perpOn();
+  const l = activeList(), no = cryptoList(l) || !listHasExt(l), pp = !no && perpOn();
   if (document.body.classList.contains('noext') === no && document.body.classList.contains('perp') === pp) return false;
   document.body.classList.toggle('noext', no);
   document.body.classList.toggle('perp', pp);
@@ -1522,9 +1522,9 @@ function perpOn() { return !!perpCfg.on && quoteSource === 'ws' && TVCore.usClos
 const perpTicker = sym => canExt(sym) ? sym.split(':')[1] : null;
 function perpWant() {
   for (const k in perpBySym) delete perpBySym[k];
-  if (!perpOn()) return [];
-  const out = [];
-  for (const sym of allSymbols()) {
+  if (quoteSource !== 'ws') return [];
+  const out = [], on = perpOn(), kr = kripStocks();
+  for (const sym of on ? allSymbols() : kr) {
     const t = perpTicker(sym); if (!t) continue;
     const c = TVCore.perpCandidates(t);
     if (perpMap[t] && !perpMap[t].sym && perpMap[t].i >= c.length && Date.now() - perpMap[t].at >= PERP_RETRY_MS) delete perpMap[t];   // none last week: ask again
@@ -1532,6 +1532,18 @@ function perpWant() {
     if (ps) { perpBySym[ps] = t; out.push(ps); }
   }
   return [...new Set(out)];
+}
+// Crypto list (Krip): a US stock added there (MSTR …) trades like a coin. All week, whatever the setting, its row takes
+// Last and Chg% from its perp (cyan), and the list never shows Ext / Perp columns. Chg% is the perp against the stock's last
+// regular close (Friday's close over the weekend; during the regular session the previous close, `lp - ch`).
+// Other lists holding the same stock keep its exchange price. Rows only: alerts, sentiment and the chart keep the stock.
+const cryptoList = l => l?.id === 'krip';
+const kripStocks = () => { const l = state.lists.find(cryptoList); return l ? flatSymbols(l).filter(perpTicker) : []; };
+function kripPerp(sym) {   // { p, c } while the active list is the crypto list and the stock's perp is confirmed and tracking
+  if (!cryptoList(activeList())) return null;
+  const t = perpTicker(sym), ps = t && perpMap[t]?.sym, r = ps && perpBySym[ps] && perpRaw[ps];
+  const q = raw[sym], close = q?.lp != null && regular && !TVCore.usClosed() ? q.lp - (q.ch || 0) : q?.lp;
+  return r?.lp != null && TVCore.perpMatches(close, r.lp) ? { p: r.lp, c: TVCore.perpChange(close, r.lp) ?? 0, ps } : null;
 }
 const perpStock = t => allSymbols().find(sy => perpTicker(sy) === t);
 function perpNext(t) {   // this candidate doesn't exist or isn't the stock: try the next venue
@@ -3543,7 +3555,7 @@ function renderRows() {
     const giOf = sy => l.groups.findIndex(g => g.symbols.includes(sy)), key = sort === 'ext' ? 'e' : 'c';
     // Symbols above the first section header (a headerless first group, when the list has sections) stay on top in
     // their own order, without a header.
-    const val = sort === 'perp' ? sy => perpChg(sy) ?? -Infinity : sy => quotes[sy]?.[key] ?? -Infinity;
+    const val = sort === 'perp' ? sy => perpChg(sy) ?? -Infinity : sy => (key === 'c' ? kripPerp(sy)?.c : null) ?? quotes[sy]?.[key] ?? -Infinity;
     const byKey = (a, b) => val(b) - val(a);
     const fi = l.groups.findIndex(g => !g.auto), fg = l.groups[fi];
     const pinned = new Set(fg && !fg.name && l.groups.filter(g => !g.auto).length > 1 ? fg.symbols : []);
@@ -3581,6 +3593,8 @@ const ssDot = (sym, ss) => { const dm = delayMin(sym); return dm ? `<i class="ss
 function cellsFor(sym) {
   const q = quotes[sym];
   if (!q) return { px: '', chg: '', chgCls: '', ext: '', extCls: '' };
+  const kp = kripPerp(sym);   // crypto list: the stock's perp, all week
+  if (kp) return { px: fmtPrice(kp.p), pxPerp: true, chg: pct(kp.c), chgCls: dir(kp.c), ext: '', extCls: '' };
   const last = !regular && q.ep != null ? q.ep : q.p;   // outside regular hours Last is the extended price
   const pl = document.body.classList.contains('perp') && perpChg(sym) != null ? perpRaw[perpMap[perpTicker(sym)].sym].lp : null;   // market closed: the perp's price (cyan)
   return {
