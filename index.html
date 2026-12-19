@@ -931,9 +931,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.22"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.23"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.22';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.23';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -2072,7 +2072,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) saveB
 // Ask the socket for a series; the answer is matched by session id so stale replies are ignored.
 function ownRequest(sym, iv) {
   saveBars();   // the series on screen (with its live bars), before it's replaced
-  own.want = { sym, iv }; own.perpSer?.setData([]); own.perpN = 0; own.pdata = [];
+  own.want = { sym, iv }; own.perpSer?.setData([]); own.perpN = 0; own.pdata = []; ownPerpDraw();
   if (!own.ws || own.ws.readyState !== 1) { if (!own.ws || own.ws.readyState > 1) ownConnect(); if (!own.loaded) ownFromCache(sym, iv); return; }
   const n = ++own.n, cs = 'cs_' + n; own.sid = cs; own.intraday = /^\d+$/.test(iv);
   own.series?.setData([]); own.vol?.setData([]); own.sma?.forEach(x => x.setData([])); own.st?.setData([]); own.stVals = null; own.rsi?.setData([]); own.rsiVals = null; own.hoverBar = null; own.meas = null; own.data = null; own.last = null; own.loaded = false; own.loadingMore = false; own.noMore = false; clearTimeout(own.moreTimer); ownBusy(); ownCountdown();   // no stale label from the previous symbol
@@ -2109,7 +2109,7 @@ function ownPerpReq() {
   const ps = ownPerpSym(own.want.sym), f = (m, p) => own.ws.send(frame({ m, p }));
   if (ps && own.psid && own.pwant === ps + '|' + own.want.iv + '|' + own.sid) return;   // already on it
   if (own.ws.psid) f('chart_delete_session', [own.ws.psid]);   // only a session this socket created (see ownRequest)
-  own.ws.psid = own.psid = null; own.pwant = null; own.pdata = []; own.perpN = 0; own.perpSer?.setData([]);
+  own.ws.psid = own.psid = null; own.pwant = null; own.pdata = []; own.perpN = 0; own.perpSer?.setData([]); ownPerpDraw();
   if (!ps) return;
   const n = ++own.n, cs = 'cp_' + n;
   own.ws.psid = own.psid = cs; own.pwant = ps + '|' + own.want.iv + '|' + own.sid;
@@ -2131,6 +2131,7 @@ function ownPerpDraw() {
   const last = own.loaded && own.data?.length ? own.data[own.data.length - 1].time : null;
   const bars = last == null || !own.psid ? [] : (own.pdata || []).filter(b => b.time > last);
   own.perpN = bars.length; own.perpSer.setData(bars);   // ≤ 300 bars: a reset per update is cheap
+  if (own.series && own.perpOff !== !!bars.length) { own.perpOff = !!bars.length; own.series.applyOptions({ priceLineVisible: !own.perpOff }); ownCountdown(); }   // the perp carries on: no stock last-price line / label
 }
 // Crosshair price on the axis, drawn by us so it sits above the last-price label and the line tags (canvas labels can't).
 function ownCrossLabel(p) {
@@ -2234,7 +2235,7 @@ function ownCountdown() {
   cd.style.top = (y - 9) + 'px'; cd.style.width = own.chart.priceScale('right').width() + 'px';
   const g = $('ownChart').querySelector('.copts'); if (g) g.style.width = cd.style.width;
   document.querySelector('.charea').style.setProperty('--axw', cd.style.width);   // the full-screen button keeps clear of the axis
-  cd.classList.toggle('up', b.close >= b.open); cd.hidden = false;
+  cd.classList.toggle('up', b.close >= b.open); cd.hidden = !!own.perpN;   // perp drawn after the close: its cyan tag is the last price
   ownSessions(); ownHiLo(); ownVolLegend(); ownMeasure(); ownEarnings(); ownRays(); ownDayLine();
 }
 // Day reference line (chart option "Day line"): the previous close and / or today's open as a faint dashed line across the
