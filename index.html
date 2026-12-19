@@ -931,9 +931,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.21"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.22"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.21';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.22';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -2239,14 +2239,15 @@ function ownCountdown() {
 }
 // Day reference line (chart option "Day line"): the previous close and / or today's open as a faint dashed line across the
 // chart with a grey axis tag, TradingView style. Values from the quote (prev_close_price / open_price); the previous close
-// falls back to the last bar of the day before in the loaded intraday bars. The lines don't stretch the price scale.
+// falls back to the last bar of the day before in the loaded intraday bars. While the perp goes on after the close
+// (ownPerpSym) the line is the stock's last close itself (`lp`: Friday's over the weekend), the base the perp % uses. The lines don't stretch the price scale.
 // Rebuilt only when the symbol's values, the choice or the theme change (this runs with every reposition).
 const DAYLINE_OPTS = [['off', 'Off', 'No line.'], ['prev', 'Previous close', 'The last regular-session close.'], ['open', "Today's open", 'The open of the current (or last) regular session.'], ['both', 'Both', 'Previous close and today\'s open.']];
 function ownDayLine() {
   if (!own.series) return;
   const sym = own.want?.sym, r = raw[sym] || {}, o = chartOpts().dayline, lines = [];
   if (own.active && sym && own.data?.length && o !== 'off') {
-    let pc = r.prev_close_price;
+    let pc = ownPerpSym(sym) && r.lp != null ? r.lp : r.prev_close_price;   // perp drawn after the close: the line is that close (Friday's), the base of its move
     if (pc == null && own.intraday) { const day = t => Math.floor(t / 86400), d = own.data, k = d.findLastIndex(x => day(x.time) < day(d[d.length - 1].time)); if (k >= 0) pc = d[k].close; }
     if (o !== 'open' && pc != null) lines.push(['Prev close', pc]);
     if (o !== 'prev' && r.open_price != null) lines.push(['Open', r.open_price]);
