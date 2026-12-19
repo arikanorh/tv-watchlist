@@ -3740,7 +3740,9 @@ function renderHeader() {
   $('hsPx').textContent = fmtPrice(last);
   $('hsChg').textContent = q ? pct(q.c) : '';
   $('hsChg').className = 'chg ' + (q ? dir(q.c) : '');
-  const title = sym ? `${short(sym)}${q ? ' ' + pct(q.c) : ''}${q && !regular && q.e != null ? ' · ext ' + pct(q.e) : ''}` : 'Watchlist';   // browser tab: ticker + chg% (+ extended-hours chg%)
+  const tp = sym ? kripPerp(sym)?.c ?? (perpOn() ? perpChg(sym) : null) : null;   // the perp stands in (market closed / crypto list): its move vs the last close
+  const title = !sym ? 'Watchlist' : tp != null ? `${short(sym)} perp ${pct(tp)}`
+    : `${short(sym)}${q ? ' ' + pct(q.c) : ''}${q && !regular && q.e != null ? ' · ext ' + pct(q.e) : ''}`;   // browser tab: ticker + chg% (+ extended-hours chg%)
   if (document.title !== title) document.title = title;
   $('cbSym').textContent = short(sym);
   $('cbPx').textContent = fmtPrice(last);
