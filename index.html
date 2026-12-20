@@ -931,9 +931,9 @@
 <div id="feeders" aria-hidden="true"></div>
 
 <script async src="https://s3.tradingview.com/tv.js" onload="window.tvjsReady?.()"></script>  <!-- async: only the widget needs it; nothing waits on it at start -->
-<script src="core.js?v=19.23"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
+<script src="core.js?v=19.24"></script>  <!-- shared with the relay; ?v = APP_VERSION -->
 <script>
-const APP_VERSION = '19.23';  // bump on every push to main (and core.js?v= above)
+const APP_VERSION = '19.24';  // bump on every push to main (and core.js?v= above)
 // Shared with relay/worker.js (core.js): formatting, the US session phase, alert / follow firing, note text, sync merge.
 const { fmtPrice, fmtStep, short, niceStep, nyParts, noteText, alertBucket, stableJson, sameJ, docPart, m3, m3obj, m3ids, mergeList, mergeLines, syncMerge, oneFollow } = TVCore;
 const KEY = 'tvwl.state.v2';
@@ -3741,7 +3741,7 @@ function renderHeader() {
   $('hsChg').textContent = q ? pct(q.c) : '';
   $('hsChg').className = 'chg ' + (q ? dir(q.c) : '');
   const tp = sym ? kripPerp(sym)?.c ?? (perpOn() ? perpChg(sym) : null) : null;   // the perp stands in (market closed / crypto list): its move vs the last close
-  const title = !sym ? 'Watchlist' : tp != null ? `${short(sym)} perp ${pct(tp)}`
+  const title = !sym ? 'Watchlist' : tp != null ? `${short(sym)}.P ${pct(tp)}`
     : `${short(sym)}${q ? ' ' + pct(q.c) : ''}${q && !regular && q.e != null ? ' · ext ' + pct(q.e) : ''}`;   // browser tab: ticker + chg% (+ extended-hours chg%)
   if (document.title !== title) document.title = title;
   $('cbSym').textContent = short(sym);
